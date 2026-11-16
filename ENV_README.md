@@ -115,6 +115,42 @@ In a third terminal tab connected to Kali:
    hermes
    ```
 
+## 🔓 Temporary WAN Access (Maintenance Mode)
+
+Occasionally, you will need to update `apt` packages, install `pip` modules, or pull new Docker base images. To do this without altering your saved configurations or breaking the SSH tunnel, you will attach a temporary NAT adapter and flush the `OUTPUT` firewall chain strictly in memory.
+
+### 1. Open the Connection
+1. In VMware Workstation Pro, go to **VM > Settings**.
+2. Click **Add... > Network Adapter > Finish**.
+3. Set the new adapter's connection to **NAT (VMnet8)** and click **OK**.
+4. Inside Kali, run the following to clear the outbound block in RAM and restart DNS:
+   ```bash
+   sudo iptables -F OUTPUT
+   sudo systemctl restart dnsmasq
+   ```
+   *(⚠️ **CRITICAL:** Do NOT run `netfilter-persistent save` during this step!)*
+
+### 2. Perform Maintenance
+Verify connectivity, then run your required updates:
+```bash
+curl -I --max-time 5 https://1.1.1.1
+sudo apt update && sudo apt upgrade -y
+docker pull nginx:alpine
+```
+
+### 3. Restore the Security Boundary
+1. In VMware Workstation Pro, go to **VM > Settings**, select the temporary **Network Adapter 2 (NAT)**, and click **Remove**.
+2. Inside Kali, restore your saved `iptables` rules and reset DNS:
+   ```bash
+   sudo netfilter-persistent reload
+   sudo systemctl restart dnsmasq
+   ```
+3. Verify that WAN egress is successfully blocked once again:
+   ```bash
+   curl -I --max-time 3 https://1.1.1.1
+   # Expected output: Network is unreachable
+   ```
+
 ## 🛠 One-Time Setup Reference (Do Not Repeat)
 
 If the environment needs to be rebuilt from scratch, these are the invariants that guarantee isolation.
