@@ -91,7 +91,7 @@ Open a new Windows Terminal tab, SSH into Kali (`ssh kali@192.168.87.10`), and s
 2. **Start HunXiang (Terminal B):**
    ```bash
    cd ~/hunxiang
-   source .venv/bin/activate
+   source venv/bin/activate
    python3 -m benchmark_platform.server \
     --benchmark-folder ./challenges \
     --port 8088 \
