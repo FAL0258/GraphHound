@@ -76,7 +76,7 @@ Every time the Windows host reboots, the VPN and SSH tunnel drop, and the Kali s
 2. **Start the Kali Linux VM** in VMware Workstation. Wait for it to boot.
 3. Open a **WSL terminal** (or Windows PowerShell) and establish the SSH reverse tunnel to bind the LLM API to Kali's loopback:
    ```bash
-    ssh -N -o ExitOnForwardFailure=yes -o ServerAliveInterval=30 -R 127.0.0.1:8888:10.171.0.111:8000 -L 127.0.0.1:8088:127.0.0.1:8088 kali@192.168.87.10
+    ssh -N -o ExitOnForwardFailure=yes -o ServerAliveInterval=30 -R 127.0.0.1:8888:10.171.0.150:4000 -L 127.0.0.1:8088:127.0.0.1:8088 kali@192.168.87.10
    ```
    *(Keep this terminal open. If it errors out, ensure Kali has fully booted).*
 
