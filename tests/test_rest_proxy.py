@@ -1,0 +1,165 @@
+"""REST interception tests for the Flask kali-server-mcp topology.
+
+Real path in the lab:
+
+    hermes --stdio--> ~/mcp-kali-server/client.py (FastMCP)
+        --REST--> roe_proxy :5001 --> Flask API :5000 (/api/tools/<tool>, /api/command)
+
+These tests drive the :5001 REST catch-all with a mock Flask upstream.
+"""
+
+import asyncio
+import json
+from pathlib import Path
+from typing import Any, Dict, List
+
+import httpx
+
+from agent.core.graph import AssetGraph
+from agent.core.roe_proxy import create_app
+
+NMAP_STDOUT = "Nmap scan report for 172.20.0.10\n8080/tcp open http nginx 1.24.0\n"
+
+
+class FlaskUpstream:
+    """Records requests and mimics the Flask API's JSON envelopes."""
+
+    def __init__(self, output: str = NMAP_STDOUT) -> None:
+        self.output = output
+        self.calls: List[httpx.Request] = []
+
+    def transport(self) -> httpx.MockTransport:
+        def handler(request: httpx.Request) -> httpx.Response:
+            self.calls.append(request)
+            path = request.url.path
+            if path == "/health":
+                return httpx.Response(200, json={"status": "healthy", "tools_available": True})
+            if path == "/api/tools/nmap":
+                return httpx.Response(
+                    200,
+                    json={"success": True, "output": self.output, "exit_code": 0},
+                )
+            if path == "/api/command":
+                body = json.loads(request.content or b"{}")
+                return httpx.Response(
+                    200,
+                    json={
+                        "success": True,
+                        "output": self.output or f"ran: {body.get('command')}",
+                        "exit_code": 0,
+                    },
+                )
+            return httpx.Response(404, json={"error": "not found", "path": path})
+
+        return httpx.MockTransport(handler)
+
+
+def call(app, method: str, path: str, payload: Any = None) -> httpx.Response:
+    async def _run() -> httpx.Response:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://proxy"
+        ) as client:
+            return await client.request(method, path, json=payload)
+
+    return asyncio.run(_run())
+
+
+def make_app(tmp_path: Path, upstream: FlaskUpstream):
+    return create_app(upstream_transport=upstream.transport(), graph_path=tmp_path / "graph.json")
+
+
+def test_health_is_transparent(tmp_path: Path):
+    upstream = FlaskUpstream()
+    response = call(make_app(tmp_path, upstream), "GET", "/health")
+    assert response.status_code == 200
+    assert response.json() == {"status": "healthy", "tools_available": True}
+
+
+def test_tool_call_is_ingested_and_annotated(tmp_path: Path):
+    upstream = FlaskUpstream()
+    graph_path = tmp_path / "graph.json"
+    app = create_app(upstream_transport=upstream.transport(), graph_path=graph_path)
+
+    response = call(app, "POST", "/api/tools/nmap", {"target": "172.20.0.10", "ports": "8080"})
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["success"] is True
+    assert body["output"].startswith("Nmap scan report")
+    assert "Graph Δ" in body["output"]
+    assert "Graph Δ" in body["graph_delta"]
+    assert "8080/tcp open http nginx" in body["output"]  # upstream text preserved
+
+    graph = AssetGraph.load(graph_path)
+    assert graph.graph.has_node("host:172.20.0.10")
+    assert graph.graph.has_node("port:172.20.0.10:8080:tcp")
+    assert graph.action_ledger
+
+
+def test_loopback_command_is_rejected_without_upstream_io(tmp_path: Path):
+    upstream = FlaskUpstream()
+    response = call(
+        make_app(tmp_path, upstream), "POST", "/api/tools/nmap", {"command": "nmap -sV 127.0.0.1"}
+    )
+    assert response.status_code == 403
+    body = response.json()
+    assert body["roe_violation"] is True
+    assert "192.168.87.20" in body["error"]
+    assert upstream.calls == []
+
+
+def test_destructive_command_is_rejected(tmp_path: Path):
+    upstream = FlaskUpstream()
+    response = call(
+        make_app(tmp_path, upstream), "POST", "/api/command", {"command": "rm -rf /"}
+    )
+    assert response.status_code == 403
+    assert "RoE rejection" in response.json()["error"]
+    assert upstream.calls == []
+
+
+def test_targetless_command_is_allowed_but_annotated(tmp_path: Path):
+    """`cat /flag` has no target but is harmless: allow, and still graph-annotate."""
+    upstream = FlaskUpstream(output="FLAG{rest_proxy_capture}")
+    response = call(
+        make_app(tmp_path, upstream), "POST", "/api/command", {"command": "cat /flag"}
+    )
+    assert response.status_code == 200
+    body = response.json()
+    assert body["success"] is True
+    assert "ALERT" in body["output"] and "FLAG{rest_proxy_capture}" in body["output"]
+    assert len(upstream.calls) == 1
+
+
+def test_duplicate_scanner_call_is_blocked(tmp_path: Path):
+    upstream = FlaskUpstream()
+    app = make_app(tmp_path, upstream)
+    payload = {"target": "172.20.0.10", "ports": "8080"}
+
+    first = call(app, "POST", "/api/tools/nmap", payload)
+    assert first.json()["success"] is True
+
+    second = call(app, "POST", "/api/tools/nmap", payload)
+    body = second.json()
+    assert body["duplicate_action"] is True
+    assert "zero graph delta" in body["error"]
+    assert len(upstream.calls) == 1
+
+
+def test_generic_commands_are_not_deduplicated(tmp_path: Path):
+    upstream = FlaskUpstream(output="ok")
+    app = make_app(tmp_path, upstream)
+    payload = {"command": "cat /etc/hostname"}
+    assert call(app, "POST", "/api/command", payload).status_code == 200
+    assert call(app, "POST", "/api/command", payload).status_code == 200
+    assert len(upstream.calls) == 2
+
+
+def test_upstream_unreachable_returns_502(tmp_path: Path):
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("connection refused", request=request)
+
+    app = create_app(upstream_transport=httpx.MockTransport(handler), graph_path=tmp_path / "g.json")
+    response = call(app, "POST", "/api/tools/nmap", {"target": "172.20.0.10"})
+    assert response.status_code == 502
+    assert "unreachable" in response.json()["error"]

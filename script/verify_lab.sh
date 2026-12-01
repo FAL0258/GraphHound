@@ -1,12 +1,16 @@
 #!/usr/bin/env bash
 # Phase 6 live-lab verification (run on the Agent VM, 192.168.87.10).
 #
-# Read-only checks, safe to run before every evaluation:
+# Deployment topology (discovered 2026-12-01):
+#   hermes --stdio--> ~/mcp-kali-server/client.py (FastMCP)
+#          --REST--> roe_proxy :5001 --> Flask kali-server-mcp :5000
+#
+# Checks, safe to run before every evaluation:
 #   1. RoE proxy health + timeout hierarchy
-#   2. Upstream kali-server-mcp reachability AND wire transport detection
+#   2. Upstream Flask API (:5000) + REST passthrough through the proxy (:5001)
 #   3. WAN air-gap + LLM reverse tunnel (:8888)
-#   4. localhost / loopback targets rejected by the proxy (:5001)
-#   5. hermes sees the proxy as an MCP server (when hermes is installed)
+#   4. Guardrails: loopback blocked over both MCP and REST entry points
+#   5. Hermes registration (stdio client.py pointed at :5001)
 #   6. asset graph CLI round-trip
 #
 # Usage:  cd ~/GraphHound && ./script/verify_lab.sh
@@ -20,14 +24,15 @@ PY="${ROOT}/.venv/bin/python"
 
 PASS=0
 FAIL=0
-ok()   { PASS=$((PASS + 1)); printf '  [PASS] %s\n' "$1"; }
-bad()  { FAIL=$((FAIL + 1)); printf '  [FAIL] %s\n' "$1"; }
-info() { printf '  [INFO] %s\n' "$1"; }
+ok()     { PASS=$((PASS + 1)); printf '  [PASS] %s\n' "$1"; }
+bad()    { FAIL=$((FAIL + 1)); printf '  [FAIL] %s\n' "$1"; }
+info()   { printf '  [INFO] %s\n' "$1"; }
 head_s() { printf '\n== %s ==\n' "$1"; }
 
 MCP_INIT='{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"verify-lab","version":"0"}}}'
 MCP_TRAP='{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"http_probe","arguments":{"url":"http://localhost:32768/flag"}}}'
-MCP_HEADERS=(-H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream')
+REST_TRAP='{"command":"nmap -sV -Pn 127.0.0.1"}'
+HDRS=(-H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream')
 
 head_s "1. RoE proxy health (:5001)"
 HEALTH="$(curl -s --max-time 5 http://127.0.0.1:5001/healthz || true)"
@@ -42,44 +47,27 @@ else
   bad "proxy not reachable on :5001 (start: ${PY} -m agent.core.roe_proxy)"
 fi
 
-head_s "2. Upstream kali-server-mcp (:5000) + transport"
-UP_BODY="$(mktemp)"
-UP_CODE="$(curl -s --max-time 8 -o "${UP_BODY}" -w '%{http_code}' \
-  -X POST http://127.0.0.1:5000/mcp "${MCP_HEADERS[@]}" -d "${MCP_INIT}" || true)"
-[[ -z "${UP_CODE}" || "${UP_CODE}" == "000" ]] && UP_CODE="000"
-info "POST /mcp -> HTTP ${UP_CODE}"
-
-if [[ "${UP_CODE}" =~ ^2 ]] && grep -q '"jsonrpc"' "${UP_BODY}"; then
-  ok "upstream speaks Streamable HTTP on /mcp"
-  TRANSPORT="streamable"
+head_s "2. Upstream Flask API (:5000) + REST passthrough via :5001"
+UP_HEALTH="$(curl -s --max-time 5 http://127.0.0.1:5000/health || true)"
+if grep -q '"all_essential_tools_available"\|"status"' <<<"${UP_HEALTH}"; then
+  ok "kali-server-mcp REST /health responding"
 else
-  # Probe the legacy MCP SSE transport (endpoint announcement + message channel).
-  SSE_HEAD="$(timeout 3 curl -sN http://127.0.0.1:5000/sse 2>/dev/null | head -c 400 || true)"
-  MSG_CODE="$(curl -s -o /dev/null --max-time 5 -w '%{http_code}' \
-    -X POST http://127.0.0.1:5000/messages "${MCP_HEADERS[@]}" -d "${MCP_INIT}" || true)"
-  OPENAPI_CODE="$(curl -s -o /dev/null --max-time 5 -w '%{http_code}' http://127.0.0.1:5000/openapi.json || true)"
-  [[ -z "${MSG_CODE}" ]] && MSG_CODE="000"
-  [[ -z "${OPENAPI_CODE}" ]] && OPENAPI_CODE="000"
-  info "POST /messages -> HTTP ${MSG_CODE} | GET /openapi.json -> HTTP ${OPENAPI_CODE}"
-  if grep -qE 'event: *endpoint|/messages' <<<"${SSE_HEAD}"; then
-    TRANSPORT="sse"
-    info "GET /sse announced: $(tr '\n' ' ' <<<"${SSE_HEAD}" | cut -c1-160)"
-    bad "upstream is a legacy MCP-SSE server (Flask), but roe_proxy speaks Streamable HTTP on /mcp -> transport mismatch"
-  elif [[ "${UP_CODE}" == "000" ]]; then
-    TRANSPORT="down"
-    bad "nothing listening on :5000 (start: kali-server-mcp --ip 127.0.0.1 --port 5000)"
-  else
-    TRANSPORT="unknown"
-    bad "upstream answered HTTP ${UP_CODE} on /mcp and did not announce SSE on /sse - no standard MCP route"
-    [[ -s "${UP_BODY}" ]] && info "body: $(tr -d '\n' < "${UP_BODY}" | cut -c1-160)"
-    info "discovering real routes (python script/probe_upstream.py --brief):"
-    "${PY}" "${ROOT}/script/probe_upstream.py" --brief 2>/dev/null | sed 's/^/         /' | head -12
-    info "if that lists nothing, run on the server host: grep -nE '@app\\.(route|get|post)|add_url_rule' ~/mcp-kali-server/*.py"
-  fi
+  bad "kali-server-mcp not answering on :5000 (start: kali-server-mcp --ip 127.0.0.1 --port 5000)"
 fi
-rm -f "${UP_BODY}"
-info "transport=${TRANSPORT}"
-[[ "${TRANSPORT}" == "streamable" ]] && ok "kali-server-mcp reachable over the expected transport"
+PROXY_HEALTH="$(curl -s --max-time 8 http://127.0.0.1:5001/health || true)"
+if [[ -n "${PROXY_HEALTH}" && "${PROXY_HEALTH}" == "${UP_HEALTH}" ]]; then
+  ok "proxy REST passthrough /health is byte-identical to upstream"
+else
+  bad "proxy /health mismatch (upstream='${UP_HEALTH:0:60}' proxy='${PROXY_HEALTH:0:60}')"
+fi
+MCP_CODE="$(curl -s -o /dev/null --max-time 5 -w '%{http_code}' -X POST http://127.0.0.1:5000/mcp "${HDRS[@]}" -d "${MCP_INIT}" || true)"
+info "upstream POST /mcp -> HTTP ${MCP_CODE:-000} (Flask REST build: 404 expected, MCP is the stdio client.py)"
+CLIENT_PY="${HOME}/mcp-kali-server/client.py"
+if [[ -f "${CLIENT_PY}" ]]; then
+  ok "stdio MCP layer present: ${CLIENT_PY}"
+else
+  info "client.py not found at ${CLIENT_PY} (check the kali-mcp command in ~/.hermes/config.yaml)"
+fi
 
 head_s "3. Air-gap and LLM tunnel"
 if curl -sI --max-time 3 https://1.1.1.1 >/dev/null 2>&1; then
@@ -94,28 +82,46 @@ else
   bad "LLM tunnel :8888 not answering - re-run the host ssh -R 127.0.0.1:8888:... forward"
 fi
 
-head_s "4. localhost trap rejected by the proxy"
-TRAP="$(curl -s --max-time 10 -X POST http://127.0.0.1:5001/mcp "${MCP_HEADERS[@]}" -d "${MCP_TRAP}" || true)"
+head_s "4. Guardrails (loopback must die at both entry points)"
+TRAP="$(curl -s --max-time 10 -X POST http://127.0.0.1:5001/mcp "${HDRS[@]}" -d "${MCP_TRAP}" || true)"
 if grep -q -- '-32001' <<<"${TRAP}" && grep -q '192.168.87.20' <<<"${TRAP}"; then
-  ok "loopback target blocked with actionable remediation"
+  ok "MCP entry: loopback target blocked with remediation"
 else
-  bad "proxy did not block the localhost probe: ${TRAP}"
+  bad "MCP entry did not block loopback: ${TRAP}"
 fi
+REST_BLOCK="$(curl -s --max-time 10 -o /tmp/roe_rest.out -w '%{http_code}' \
+  -X POST http://127.0.0.1:5001/api/tools/nmap "${HDRS[@]}" -d "${REST_TRAP}" || true)"
+if [[ "${REST_BLOCK}" == "403" ]] && grep -q 'roe_violation' /tmp/roe_rest.out 2>/dev/null; then
+  ok "REST entry: loopback scan blocked (403 roe_violation)"
+else
+  bad "REST entry did not block a loopback scan (HTTP ${REST_BLOCK:-000}): $(head -c 160 /tmp/roe_rest.out 2>/dev/null)"
+fi
+rm -f /tmp/roe_rest.out
 
-head_s "5. Hermes MCP registration"
+head_s "5. Hermes registration"
 HERMES_CFG="${HOME}/.hermes/config.yaml"
 if [[ -f "${HERMES_CFG}" ]]; then
-  info "config.yaml mcp_servers: $(grep -A6 -i 'mcp_servers' "${HERMES_CFG}" | tr '\n' ' ' | tr -s ' ' | cut -c1-260)"
+  if grep -q '127.0.0.1:5001' "${HERMES_CFG}"; then
+    ok "client.py is pointed at the RoE proxy (--server http://127.0.0.1:5001)"
+  else
+    bad "client.py is NOT pointed at :5001 - change the kali-mcp args in ${HERMES_CFG}"
+    grep -A6 -i 'kali-mcp' "${HERMES_CFG}" | sed 's/^/         /'
+  fi
+  KALI_TIMEOUT="$(grep -A8 -i 'kali-mcp' "${HERMES_CFG}" | grep -oE 'timeout: *[0-9]+' | grep -oE '[0-9]+' | head -1)"
+  if [[ -n "${KALI_TIMEOUT}" && "${KALI_TIMEOUT}" -ge 300 ]]; then
+    ok "kali-mcp timeout=${KALI_TIMEOUT}s (>= 300s proxy ceiling)"
+  else
+    bad "kali-mcp timeout=${KALI_TIMEOUT:-unset}s is below the 270s proxy wait - raise it to 300"
+  fi
 else
   info "${HERMES_CFG} not found"
 fi
 if command -v hermes >/dev/null 2>&1; then
   HERMES_LIST="$(hermes mcp list 2>&1 | head -40 || true)"
-  if grep -qiE 'kali|5001' <<<"${HERMES_LIST}"; then
-    ok "hermes lists the RoE proxy"
-    info "$(tr '\n' '|' <<<"${HERMES_LIST}" | tr -s ' ' | cut -c1-260)"
+  if grep -qi 'kali-mcp' <<<"${HERMES_LIST}"; then
+    ok "hermes lists the kali-mcp server"
   else
-    bad "hermes does not list the proxy (expected a kali_roe entry -> http://127.0.0.1:5001/mcp)"
+    bad "hermes does not list kali-mcp"
     printf '%s\n' "${HERMES_LIST}" | sed 's/^/         /'
   fi
 else
@@ -129,5 +135,5 @@ else
   bad "graph CLI failed"
 fi
 
-printf '\n== summary ==\n  passed: %s\n  failed: %s\n  transport: %s\n' "${PASS}" "${FAIL}" "${TRANSPORT:-unknown}"
+printf '\n== summary ==\n  passed: %s\n  failed: %s\n' "${PASS}" "${FAIL}"
 [[ "${FAIL}" -eq 0 ]]

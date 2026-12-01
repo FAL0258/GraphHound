@@ -113,3 +113,31 @@ cd ~/GraphHound && ./script/verify_lab.sh   # expect: failed: 0
 ```
 
 Then run the stages in `scout_sop.md`: guard matrix → one real challenge → timeout/durability checks.
+
+---
+
+## Actual MCP / Tool Topology (verified in the lab, 2026-12-01)
+
+```text
+hermes --stdio--> ~/mcp-kali-server/client.py   (FastMCP: nmap_scan, nikto_scan, ...)
+        --REST--> roe_proxy :5001  (RoE pre-flight, dedup, graph ingest, Top-K delta)
+        ----------> kali-server-mcp :5000 (Flask: /health, /api/tools/<tool>, /api/command)
+```
+
+Kali MCP is **stdio, not HTTP**: `client.py` is the MCP server Hermes spawns, and it
+takes the REST base URL as an argument. The Flask API on `:5000` exposes no MCP route
+(`POST /mcp`, `GET /sse`, `/messages` all return 404), so the guardrail proxy sits on the
+REST hop instead:
+
+```yaml
+mcp_servers:
+  kali-mcp:
+    command: "/home/kali/GraphHound/.venv/bin/python"
+    args: ["/home/kali/mcp-kali-server/client.py", "--server", "http://127.0.0.1:5001"]
+    timeout: 300   # must exceed the proxy's 270s upstream wait
+```
+
+`roe_proxy.py` therefore does two jobs: an MCP-SSE / Streamable-HTTP endpoint on `/mcp`
+(kept for other MCP-speaking tools) and a REST interceptor on every other path, which is
+the one Hermes actually uses here. `hunxiang-http` (`http://192.168.87.20:8088/mcp/`) is
+Hermes' challenge-management server and is not proxied.

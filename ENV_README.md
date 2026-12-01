@@ -149,10 +149,14 @@ SSH into the **Agent VM** (`ssh kali@192.168.87.10`) using `tmux` or separate ta
    ```bash
    cd ~/GraphHound && source .venv/bin/activate
    python -m agent.core.roe_proxy
-   # Upstream transport is auto-negotiated: POST /mcp (Streamable HTTP) or
-   # GET /sse (legacy MCP-SSE, e.g. the Flask kali-server-mcp build).
-   # Override with GRAPHOUND_UPSTREAM_MODE=auto|streamable|sse
-   # and GRAPHOUND_UPSTREAM_SSE_PATH=/sse if the announcement path differs.
+   # Serves both the MCP endpoint (/mcp) and a REST interceptor for the Flask
+   # kali-server-mcp API. Point the stdio MCP client at it (~/.hermes/config.yaml):
+   #   kali-mcp:
+   #     command: "/home/kali/GraphHound/.venv/bin/python"
+   #     args: ["/home/kali/mcp-kali-server/client.py", "--server", "http://127.0.0.1:5001"]
+   #     timeout: 300   # > proxy 270s upstream wait
+   # Transport overrides: GRAPHOUND_UPSTREAM_MODE=auto|streamable|sse
+   #                      GRAPHOUND_UPSTREAM_SSE_PATH=/sse
    ```
 3. **Verify Tunnels & Isolation Boundaries (Tab C):**
    ```bash

@@ -73,6 +73,68 @@ _SKIP_RESPONSE_HEADERS = {
 }
 _FORWARD_RESPONSE_HEADERS = {"content-type", "mcp-session-id", "cache-control"}
 
+_REST_TEXT_KEYS = ("output", "stdout", "result", "message", "data", "details")
+_SCANNER_TOOL_SEGMENTS = frozenset(
+    {
+        "nmap",
+        "gobuster",
+        "dirb",
+        "nikto",
+        "sqlmap",
+        "metasploit",
+        "hydra",
+        "john",
+        "wpscan",
+        "enum4linux",
+    }
+)
+
+
+def _rest_text(data: Any) -> str:
+    """Pull the human-readable stdout out of a kali-server-mcp JSON reply."""
+    if isinstance(data, str):
+        return data
+    if not isinstance(data, dict):
+        return ""
+    for key in _REST_TEXT_KEYS:
+        value = data.get(key)
+        if isinstance(value, str):
+            return value
+        if isinstance(value, dict):
+            nested = _rest_text(value)
+            if nested:
+                return nested
+    return ""
+
+
+def _append_rest_summary(data: Any, summary: str) -> Any:
+    """Append the RoE/graph block inside the field client.py forwards to Hermes."""
+    if not isinstance(data, dict):
+        return {"output": f"{data}\n\n{summary}"}
+    out = dict(data)
+    for key in _REST_TEXT_KEYS:
+        value = out.get(key)
+        if isinstance(value, str):
+            out[key] = f"{value.rstrip()}\n\n{summary}" if value.strip() else summary
+            break
+    else:
+        out["graph_summary"] = summary
+    out["graph_delta"] = summary
+    return out
+
+
+def _tool_from_rest_path(path: str, payload: Optional[Mapping[str, Any]]) -> str:
+    """Derive a parser-compatible tool name from a REST route."""
+    segment = path.rstrip("/").rsplit("/", 1)[-1].lower()
+    if segment in _SCANNER_TOOL_SEGMENTS:
+        return segment
+    if segment == "command":
+        match = re.match(r"\s*([A-Za-z0-9_.\-/]+)", str((payload or {}).get("command") or ""))
+        if match:
+            return match.group(1).rsplit("/", 1)[-1]
+    return segment or "command"
+
+
 _EXIT_CODE_RE = re.compile(r"exit[_\s-]?code\s*[:=]\s*(?P<code>-?\d{1,3})", re.IGNORECASE)
 _NUMERIC_EXIT_RE = re.compile(r"\"exit_code\"\s*:\s*(?P<code>-?\d{1,3})")
 
@@ -285,14 +347,17 @@ def create_app(
             if key.lower() not in _SKIP_REQUEST_HEADERS
         }
 
-    async def _forward(request: Request, body: bytes) -> httpx.Response:
+    async def _forward_path(request: Request, path: str, body: bytes) -> httpx.Response:
         async with _client() as client:
             return await client.request(
                 method=request.method,
-                url=upstream_base + MCP_PATH,
+                url=upstream_base + path,
                 content=body,
                 headers=_forward_headers(request),
             )
+
+    async def _forward(request: Request, body: bytes) -> httpx.Response:
+        return await _forward_path(request, MCP_PATH, body)
 
     async def _forward_stream(request: Request) -> Response:
         """Pass a GET SSE stream through without buffering (MCP keep-alive)."""
@@ -438,6 +503,126 @@ def create_app(
                 logger.exception("post-processing failed for %s: %s", tool_name, exc)
                 return JSONResponse(status_code=200, content=message)
         return JSONResponse(status_code=200, content=processed)
+
+    # -- REST interception (Flask kali-server-mcp behind client.py) ------
+
+    async def _handle_rest(request: Request, rest_path: str) -> Response:
+        body = await request.body()
+        payload: Optional[Dict[str, Any]] = None
+        if body:
+            try:
+                candidate = json.loads(body)
+                if isinstance(candidate, dict):
+                    payload = candidate
+            except json.JSONDecodeError:
+                payload = None
+
+        path = "/" + rest_path.lstrip("/")
+        is_write = request.method in ("POST", "PUT", "PATCH")
+        tool_name = _tool_from_rest_path(path, payload)
+        # /api/command is the generic shell tool: allow target-less commands
+        # (id, cat /flag) while keeping destructive-binary and loopback hygiene.
+        require_target = not path.rstrip("/").endswith("/api/command")
+        dedupe = path.startswith("/api/tools/")
+        target = _first_target(payload or {}) or tool_name
+
+        if is_write and payload is not None:
+            try:
+                DEFAULT_VALIDATOR.validate_tool_arguments(
+                    tool_name, payload, require_target=require_target
+                )
+            except ScopeViolationError as exc:
+                message = str(exc)
+                if not message.lower().startswith("roe rejection"):
+                    message = f"RoE rejection: {message}"
+                logger.warning("RoE blocked %s %s: %s", request.method, path, message)
+                return JSONResponse(
+                    status_code=403,
+                    content={
+                        "error": message,
+                        "roe_violation": True,
+                        "tool": tool_name,
+                        "allowed_targets": list(config.ALLOWED_TARGET_CIDRS),
+                        "target_vm": config.TARGET_VM_IP,
+                    },
+                )
+
+            if dedupe:
+                graph = AssetGraph.load(app.state.graph_path)
+                already_ran, digest = graph.has_executed(tool_name, target, payload)
+                if already_ran:
+                    frontier = graph.get_frontier(top_k=config.FRONTIER_TOP_K)
+                    next_best = frontier[0]["id"] if frontier else None
+                    return JSONResponse(
+                        status_code=200,
+                        content={
+                            "success": False,
+                            "duplicate_action": True,
+                            "action_md5": digest,
+                            "error": (
+                                f"Duplicate action blocked (md5={digest}): this exact "
+                                "(tool, target, args) tuple already ran and a repeat "
+                                "produces zero graph delta. "
+                                + (
+                                    f"Explore the current frontier instead: {next_best}."
+                                    if next_best
+                                    else "Pick an untested port/endpoint from the graph."
+                                )
+                            ),
+                            "frontier_top_k": frontier[:5],
+                        },
+                    )
+
+        try:
+            upstream = await _forward_path(request, path, body)
+        except httpx.HTTPError as exc:
+            logger.error("upstream REST unreachable: %s", exc)
+            return JSONResponse(
+                status_code=502,
+                content={"error": f"kali-server-mcp unreachable at {upstream_base}: {exc}"},
+            )
+
+        if not (is_write and payload is not None and 200 <= upstream.status_code < 300):
+            return _response_from_upstream(upstream)
+        if "application/json" not in upstream.headers.get("content-type", ""):
+            return _response_from_upstream(upstream)
+        try:
+            data = upstream.json()
+        except ValueError:
+            return _response_from_upstream(upstream)
+
+        text = _rest_text(data)
+        exit_code = _extract_exit_code(text)
+        if exit_code is None and isinstance(data, dict) and isinstance(data.get("exit_code"), int):
+            exit_code = int(data["exit_code"])
+
+        async with app.state.graph_lock:
+            graph = AssetGraph.load(app.state.graph_path)
+            before = graph.snapshot()
+            try:
+                parsed = parse_tool_output(
+                    tool_name=tool_name,
+                    command=str((payload or {}).get("command") or ""),
+                    stdout=text,
+                    exit_code=exit_code,
+                    graph=graph,
+                    target=target,
+                )
+                delta = graph.compute_top_k_delta(
+                    before, k=config.TOP_K_DELTA, tool=tool_name, target=target
+                )
+                if parsed.get("ok"):
+                    graph.record_action(tool_name, target, payload or {})
+                graph.save(app.state.graph_path)
+            except Exception as exc:  # noqa: BLE001 - never lose a tool result
+                logger.exception("REST post-processing failed for %s: %s", tool_name, exc)
+                return _response_from_upstream(upstream)
+
+        summary = _build_summary_block(parsed, delta)
+        return JSONResponse(
+            status_code=upstream.status_code,
+            content=_append_rest_summary(data, summary),
+        )
 
     # -- routes ----------------------------------------------------------
 
@@ -697,7 +882,21 @@ def create_app(
         )
         return _response_from_upstream(upstream)
 
+    @app.api_route(
+        "/{rest_path:path}",
+        methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+    )
+    async def rest_endpoint(rest_path: str, request: Request) -> Response:
+        """Transparent REST proxy for the Flask kali-server-mcp API.
+
+        Hermes reaches it indirectly: FastMCP ``client.py --server
+        http://127.0.0.1:5001`` -> this catch-all -> ``:5000``. Tool calls are
+        RoE-checked, deduplicated and annotated with the Top-K graph delta.
+        """
+        return await _handle_rest(request, rest_path)
+
     return app
+
 
 app = create_app()
 

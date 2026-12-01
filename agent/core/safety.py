@@ -148,6 +148,63 @@ DESTRUCTIVE_BINARIES = frozenset(
     }
 )
 
+#: Read-only local utilities needed by exploit/pivot steps (still air-gapped).
+LOCAL_UTILITY_BINARIES = frozenset(
+    {
+        "cat",
+        "ls",
+        "id",
+        "whoami",
+        "pwd",
+        "echo",
+        "printf",
+        "grep",
+        "egrep",
+        "fgrep",
+        "head",
+        "tail",
+        "sort",
+        "uniq",
+        "wc",
+        "cut",
+        "tr",
+        "sed",
+        "awk",
+        "find",
+        "file",
+        "strings",
+        "xxd",
+        "hexdump",
+        "base64",
+        "md5sum",
+        "sha256sum",
+        "tar",
+        "unzip",
+        "gzip",
+        "gunzip",
+        "jq",
+        "env",
+        "printenv",
+        "hostname",
+        "uname",
+        "ps",
+        "ss",
+        "netstat",
+        "ping",
+        "ping6",
+        "traceroute",
+        "telnet",
+        "smbclient",
+        "smbmap",
+        "ldapsearch",
+        "rpcclient",
+        "showmount",
+        "mysql",
+        "psql",
+        "redis-cli",
+    }
+)
+
 #: Reconnaissance binaries the proxy is willing to forward.
 ALLOWED_BINARIES = frozenset(
     {
@@ -172,7 +229,7 @@ ALLOWED_BINARIES = frozenset(
         "openssl",
         "searchsploit",
     }
-)
+) | LOCAL_UTILITY_BINARIES
 
 #: Flags that hand control to a script engine or write artefacts to disk.
 FORBIDDEN_GENERIC_FLAGS = frozenset(
@@ -180,6 +237,11 @@ FORBIDDEN_GENERIC_FLAGS = frozenset(
         "--script",
         "--script-args",
         "--script-args-file",
+        "-exec",
+        "-execdir",
+        "-ok",
+        "-okdir",
+        "-delete",
         "--os-shell",
         "--os-pwn",
         "--os-cmd",
@@ -453,8 +515,15 @@ class ScopeValidator:
 
     # -- commands --------------------------------------------------------
 
-    def validate_command_args(self, args: Sequence[str]) -> List[str]:
-        """Validate an argv list (``shell=False`` invariant) before execution."""
+    def validate_command_args(
+        self, args: Sequence[str], require_target: bool = True
+    ) -> List[str]:
+        """Validate an argv list (``shell=False`` invariant) before execution.
+
+        ``require_target=False`` keeps the hygiene checks (destructive binaries,
+        shell metachars, floods) but allows target-less commands such as
+        ``id``/``cat /flag`` used by a generic ``execute_command`` tool.
+        """
         if isinstance(args, str) or not isinstance(args, Sequence) or len(args) == 0:
             raise CommandViolationError(
                 "RoE rejection: commands must be a non-empty List[str] "
@@ -501,7 +570,7 @@ class ScopeValidator:
                 self.validate_host_port(target)
                 targets.append(target)
 
-        if not targets:
+        if not targets and require_target:
             raise ScopeViolationError(
                 "RoE rejection: no in-scope target IP/URL found in the command. "
                 f"Targets must be in {_allowed_cidrs_text()}."
@@ -590,7 +659,9 @@ class ScopeValidator:
             return token
         return None
 
-    def validate_command_string(self, raw_cmd: str) -> List[str]:
+    def validate_command_string(
+        self, raw_cmd: str, require_target: bool = True
+    ) -> List[str]:
         """Tokenize a raw CLI string coming from MCP and validate it."""
         if not isinstance(raw_cmd, str) or not raw_cmd.strip():
             raise CommandViolationError("RoE rejection: empty command string.")
@@ -602,12 +673,15 @@ class ScopeValidator:
             tokens = shlex.split(raw_cmd)
         except ValueError as exc:
             raise CommandViolationError(f"RoE rejection: unparseable command ({exc}).") from exc
-        return self.validate_command_args(tokens)
+        return self.validate_command_args(tokens, require_target=require_target)
 
     # -- MCP tool calls --------------------------------------------------
 
     def validate_tool_arguments(
-        self, tool_name: str, arguments: Optional[Mapping[str, Any]]
+        self,
+        tool_name: str,
+        arguments: Optional[Mapping[str, Any]],
+        require_target: bool = True,
     ) -> List[str]:
         """Validate every target-bearing field of an MCP ``tools/call`` payload.
 
@@ -627,7 +701,7 @@ class ScopeValidator:
                 continue
 
             if lower_key in {"command", "cmd", "shell", "raw_command"}:
-                self.validate_command_string(value)
+                self.validate_command_string(value, require_target=require_target)
                 found.append(value)
             elif lower_key in {"url", "uri", "endpoint", "target_url"}:
                 self.validate_url(value)
