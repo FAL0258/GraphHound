@@ -59,5 +59,5 @@
 ## Phase 6: HunXiang Target Alignment, SOP & End-to-End Verification
 - [ ] Align HunXiang target advertisement on `hunxiang-lab` (either set `--public-accessible-host` to the Target VM's range IP with allowed published ports or standardize on routed `172.16.0.0/12` container bridge IPs) so `start_challenge` never hands `localhost` URLs to Hermes.
 - [x] Write `scout_sop.md` instructing Hermes how to interpret Top-$K$ Graph Deltas, select bounded scanner flags (e.g., `nmap -sV -Pn -T4 --top-ports 1000`, `ffuf -s`), avoid rescanning zero-delta targets, and verify `FLAG{...}` artifacts.
-- [x] Update `~/reset-hermes.sh` (or add a companion `reset-run.sh` in `~/GraphHound`) to clear `~/GraphHound/data/asset_graph.json` alongside Hermes session state before each clean evaluation run.
+- [x] Update the run-reset flow (`~/GraphHound/reset-run.sh`) to clear `~/GraphHound/data/asset_graph.json` before each clean evaluation run; Hermes state is reset by restoring the clean VM snapshot instead of an in-guest wipe script.
 - [ ] Run unit tests (`pytest`) and execute a full end-to-end smoke test against a live HunXiang challenge (`cve-2014-6271-web`), confirming `hermes mcp list` succeeds via `:5001`, `localhost` probes are blocked, `asset_graph.json` populates accurately, and token usage per turn stays bounded.

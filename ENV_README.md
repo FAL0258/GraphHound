@@ -139,7 +139,7 @@ SSH into the **Agent VM** (`ssh kali@192.168.87.10`) using `tmux` or separate ta
 
 0. **Reset run state (before each evaluation):**
    ```bash
-   cd ~/GraphHound && ./reset-run.sh   # wipes data/asset_graph.json + Hermes state
+   cd ~/GraphHound && ./reset-run.sh   # wipes data/asset_graph.json (Hermes state comes from the VM snapshot)
    ```
 1. **Start Kali MCP Backend (Tab A):**
    ```bash
