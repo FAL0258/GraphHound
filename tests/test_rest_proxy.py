@@ -35,14 +35,14 @@ class FlaskUpstream:
             if path.startswith("/mcp/tools/kali_tools/"):
                 return httpx.Response(
                     200,
-                    json={"success": True, "output": self.output, "exit_code": 0},
+                    json={"success": True, "stdout": self.output, "return_code": 0},
                 )
             if path == "/health":
                 return httpx.Response(200, json={"status": "healthy", "tools_available": True})
             if path == "/api/tools/nmap":
                 return httpx.Response(
                     200,
-                    json={"success": True, "output": self.output, "exit_code": 0},
+                    json={"success": True, "stdout": self.output, "stderr": "", "return_code": 0},
                 )
             if path == "/api/command":
                 body = json.loads(request.content or b"{}")
@@ -50,8 +50,8 @@ class FlaskUpstream:
                     200,
                     json={
                         "success": True,
-                        "output": self.output or f"ran: {body.get('command')}",
-                        "exit_code": 0,
+                        "stdout": self.output or f"ran: {body.get('command')}",
+                        "return_code": 0,
                     },
                 )
             return httpx.Response(404, json={"error": "not found", "path": path})
@@ -90,10 +90,10 @@ def test_tool_call_is_ingested_and_annotated(tmp_path: Path):
     assert response.status_code == 200
     body = response.json()
     assert body["success"] is True
-    assert body["output"].startswith("Nmap scan report")
-    assert "Graph Δ" in body["output"]
+    assert body["stdout"].startswith("Nmap scan report")
+    assert "Graph Δ" in body["stdout"]
     assert "Graph Δ" in body["graph_delta"]
-    assert "8080/tcp open http nginx" in body["output"]  # upstream text preserved
+    assert "8080/tcp open http nginx" in body["stdout"]  # upstream text preserved
 
     graph = AssetGraph.load(graph_path)
     assert graph.graph.has_node("host:172.20.0.10")
@@ -132,7 +132,7 @@ def test_targetless_command_is_allowed_but_annotated(tmp_path: Path):
     assert response.status_code == 200
     body = response.json()
     assert body["success"] is True
-    assert "ALERT" in body["output"] and "FLAG{rest_proxy_capture}" in body["output"]
+    assert "ALERT" in body["stdout"] and "FLAG{rest_proxy_capture}" in body["stdout"]
     assert len(upstream.calls) == 1
 
 
@@ -168,7 +168,7 @@ def test_mcp_tool_facade_is_also_intercepted_and_deduped(tmp_path: Path):
 
     first = call(app, "POST", "/mcp/tools/kali_tools/nmap", payload)
     assert first.status_code == 200
-    assert "Graph Δ" in first.json()["output"]
+    assert "Graph Δ" in first.json()["stdout"]
 
     second = call(app, "POST", "/mcp/tools/kali_tools/nmap", payload)
     assert second.json()["duplicate_action"] is True
@@ -207,3 +207,19 @@ def test_shell_payload_blocks_loopback_and_floods(tmp_path: Path):
         assert response.status_code == 403, command
         assert response.json()["roe_violation"] is True
     assert upstream.calls == []
+
+
+def test_unknown_envelope_keeps_payload_and_stores_summary(tmp_path: Path):
+    """A reply with no recognised text field must not be dropped or corrupted."""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={"success": True, "ports": [{"port": 8080, "state": "open"}]},
+        )
+
+    app = create_app(upstream_transport=httpx.MockTransport(handler), graph_path=tmp_path / "g.json")
+    response = call(app, "POST", "/api/tools/nmap", {"target": "172.20.0.10"})
+    body = response.json()
+    assert body["ports"] == [{"port": 8080, "state": "open"}]  # untouched
+    assert "Graph Δ" in body["graph_summary"]

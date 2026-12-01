@@ -73,7 +73,19 @@ _SKIP_RESPONSE_HEADERS = {
 }
 _FORWARD_RESPONSE_HEADERS = {"content-type", "mcp-session-id", "cache-control"}
 
-_REST_TEXT_KEYS = ("output", "stdout", "result", "message", "data", "details")
+_REST_TEXT_KEYS = (
+    "output",
+    "stdout",
+    "result",
+    "results",
+    "message",
+    "data",
+    "details",
+    "command_output",
+    "out",
+)
+#: Fields kali-server-mcp builds use for the process exit status.
+_REST_EXIT_KEYS = ("exit_code", "return_code", "returncode", "exit_status", "status_code")
 _SCANNER_TOOL_SEGMENTS = frozenset(
     {
         "nmap",
@@ -105,6 +117,21 @@ def _rest_text(data: Any) -> str:
             if nested:
                 return nested
     return ""
+
+
+def _rest_exit_code(data: Any) -> Optional[int]:
+    """Pull the subprocess exit status out of a Flask tool reply."""
+    if not isinstance(data, dict):
+        return None
+    for key in _REST_EXIT_KEYS:
+        value = data.get(key)
+        if isinstance(value, bool):
+            continue
+        if isinstance(value, int):
+            return int(value)
+        if isinstance(value, str) and value.strip().lstrip("-").isdigit():
+            return int(value.strip())
+    return None
 
 
 def _append_rest_summary(data: Any, summary: str) -> Any:
@@ -597,8 +624,18 @@ def create_app(
 
         text = _rest_text(data)
         exit_code = _extract_exit_code(text)
-        if exit_code is None and isinstance(data, dict) and isinstance(data.get("exit_code"), int):
-            exit_code = int(data["exit_code"])
+        if exit_code is None:
+            exit_code = _rest_exit_code(data)
+        if isinstance(data, dict) and not any(key in data for key in _REST_TEXT_KEYS):
+            # Unknown envelope: make the shape visible in the proxy log instead
+            # of silently returning no delta.
+            logger.warning(
+                "REST %s %s: no known text field in response (keys=%s); "
+                "graph block stored under 'graph_summary'",
+                request.method,
+                path,
+                sorted(data.keys())[:12],
+            )
 
         async with app.state.graph_lock:
             graph = AssetGraph.load(app.state.graph_path)
