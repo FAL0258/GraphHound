@@ -1,0 +1,55 @@
+## Project Overview & Objectives
+
+`GraphHound` is an autonomous reconnaissance and attack surface management (ASM) agent framework built around **Hermes Agent**, **Kali MCP (`kali-server-mcp`)**, and the **HunXiang Evaluation Platform** inside a strictly air-gapped, hypervisor-isolated dual-VM lab.
+
+The core engineering objectives are:
+* **Zero-Leakage Evaluation Isolation:** Separate the reasoning agent (`kali-agent`) from target containers and challenge source files (`hunxiang-lab`) across isolated virtual networks with persistent `iptables` egress controls and no hypervisor shared folders.
+* **Deterministic Guardrails Without Forking Hermes:** Place an MCP interception proxy (`roe_proxy.py` on `:5001`) in front of `kali-server-mcp` (`:5000`) to enforce subnet/IP Rules of Engagement (RoE), block `localhost` self-scan traps, and sanitize scanner commands before execution.
+* **Graph-Driven Context Compression:** Parse noisy raw reconnaissance stdout (`nmap`, `ffuf`, `httpx`, `nikto`, etc.) into a persistent **NetworkX State Graph (`graph.py` / `asset_graph.json`)** and return compact **Top-$K$ Graph Deltas** in MCP tool responses so the LLM reasons over structured attack-surface changes instead of raw terminal logs.
+* **Iterative Self-Improvement (RSI):** Evolve deterministic parsers (`tools/parsers.py`) and reconnaissance heuristics (`scout_sop.md`) across benchmark epochs, synced safely through a dual-remote SSH Git workflow.
+
+---
+
+## Architecture & Network Topology
+
+```text
++-------------------------------------------------------------------------+
+| Project Builder VM (Agent managed project workspace)                    |     
+| - No git credential stored                                              |
+| - Commit and allow the changes to be fetched from the host              |
+| - eth0: 192.168.189.10                                                  |
++-------------------------------------------------------------------------+
+                                    │(VMnet8: 192.168.189.0/24)
+                                    ▼
++-------------------------------------------------------------------------+
+| WINDOWS HOST / WSL2 (Browser + Git Bridge)                              |
+|   ├── ssh -R 127.0.0.1:8888:LLMProvider:LLMPort ──> Agent VM (VMnet3) |
+|   └── ssh -L 127.0.0.1:8088:127.0.0.1:8088      ──> HX VM (VMnet3)    |
++-------------------------------------------------------------------------+
+                                    │(VMnet3: 192.168.87.0/24)
+                                    ▼
++-------------------------------------------------------------------------+
+| VM 1: AGENT VM (Kali Linux)       |   | VM 2: TARGET RANGE VM (Ubuntu)  |
+| - Hermes Agent + RoE Proxy (:5001)|   | - HunXiang Platform (:8088)     |
+| - Kali MCP Server (:5000)         |   | - Docker Challenges 172.16/12   |
+| - eth0: 192.168.87.10             |   | - eth0: 192.168.87.20           |
++-----------------------------------+   +---------------------------------+
+```
+
+---
+
+## Current Project State (Completed)
+
+* **Dual-VM Isolation & Firewall Persistence:** Static IP addressing, IPv4 forwarding (`net.ipv4.ip_forward=1`), Docker bridge pool isolation (`"ip-masq": false` on `172.16.0.0/12`), and persistent `iptables` rules (`INPUT`, `OUTPUT`, `DOCKER-USER` via `netfilter-persistent`) are active and verified across both VMs.
+* **Host Tunnels & Git Sync:** Reverse SSH tunneling exposes the LLM inference API on `kali-agent` at `http://127.0.0.1:8888/v1`, local port forwarding exposes the HunXiang dashboard to the host browser (`127.0.0.1:18088 -> 127.0.0.1:8088`), and dual-remote Git over SSH replaces VMware shared folders.
+* **Challenge Container Fixes & Reachability:** Fixed container startup failures (`Exited (127)` due to missing `httpd-foreground` in Debian/Apache images such as `vulhub/bash:4.3.0-with-httpd`) by updating challenge `entrypoint.sh` scripts to launch `apache2ctl -D FOREGROUND` / `/usr/sbin/apache2 -D FOREGROUND`. End-to-end TCP/HTTP reachability from `kali-agent` to running challenge containers is verified.
+* **Agent Hygiene & Hermes Configuration:** Removed all challenge files and cached Docker images from `kali-agent`. Created `~/reset-hermes.sh` to wipe `state.db*`, `sessions`, `memories`, `cache`, `backups`, and `logs` between runs while preserving `~/.hermes/.env` and `~/.hermes/config.yaml`. Configured `~/.hermes/config.yaml` with `model.provider: custom` (`127.0.0.1:8888/v1`), `terminal.timeout: 240`, `mcp_servers.kali_roe` on `http://127.0.0.1:5001/mcp` (`timeout: 300`), disabled WAN-dependent toolsets (`web`, `browser`, `tts`, `image_gen`, `vision`, `cronjob`), and hardcoded `approvals.deny` self-protection patterns.
+
+---
+
+## Key Architectural Constraints to Respect During Implementation
+
+1. **The `localhost` Target URL Trap:** When HunXiang runs with `--public-accessible-host localhost`, `start_challenge` returns URLs like `http://localhost:<port>`. If `kali-agent` scans `localhost`, it scans its own loopback (`127.0.0.1`) instead of `hunxiang-lab`. Targets ingested by `graph.py` and permitted by `roe_proxy.py` must resolve strictly to routed `172.16.0.0/12` container IPs or the Target VM's range IP (with matching published ports allowed if used)—never `127.0.0.1` or `localhost`.
+2. **Timeout Hierarchy:** Keep timeouts strictly ordered so upstream callers do not drop connections mid-scan:
+   $$\text{Kali Subprocess Timeout } (240\text{s}) < \text{RoE Proxy Upstream Timeout } (270\text{s}) < \text{Hermes MCP Timeout } (300\text{s})$$
+3. **MCP Transport Parity:** `roe_proxy.py` (`:5001`) must speak the exact MCP HTTP transport expected by `hermes` (`Streamable HTTP` on `/mcp` or `SSE`) and cleanly proxy JSON-RPC `initialize`, `tools/list`, and `tools/call` methods to `kali-server-mcp` (`127.0.0.1:5000`).
