@@ -24,9 +24,13 @@ echo "${ROUTE}" | sed 's/^/   /'
 if grep -q 'unreachable\|Network is unreachable' <<<"${ROUTE}"; then
   echo "   -> no route to the docker bridges: published ports are your only path."
   echo "      To enable it:  sudo ip route add 172.16.0.0/12 via 192.168.87.20"
-else
-  echo "   -> container IPs are routable; try:"
+elif grep -q 'via 192.168.87.20' <<<"${ROUTE}"; then
+  echo "   -> container IPs are routable via the Target VM; try:"
   echo "      curl -sI --max-time 5 http://<container_ip>:<container_port>/"
+else
+  echo "   -> WARNING: a route exists but NOT via 192.168.87.20 (see the 'via' above)."
+  echo "      Container IPs will disappear into the default gateway. Use published ports,"
+  echo "      or add the explicit route: sudo ip route add 172.16.0.0/12 via 192.168.87.20"
 fi
 echo
 
