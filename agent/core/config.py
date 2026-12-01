@@ -10,6 +10,7 @@ import from tests, the MCP proxy, the graph engine and CLI helpers alike.
 from __future__ import annotations
 
 import ipaddress
+import os
 from pathlib import Path
 from typing import Final
 
@@ -83,6 +84,12 @@ KALI_MCP_PORT: Final[int] = 5000
 ROE_PROXY_HOST: Final[str] = "127.0.0.1"
 ROE_PROXY_PORT: Final[int] = 5001
 ROE_PROXY_MCP_PATH: Final[str] = "/mcp"
+
+#: Upstream MCP transport. ``auto`` probes Streamable HTTP (``POST /mcp``) and
+#: falls back to the legacy MCP-SSE transport (``GET /sse`` + endpoint POST).
+UPSTREAM_MODE: Final[str] = os.environ.get("GRAPHOUND_UPSTREAM_MODE", "auto").strip().lower()
+#: SSE announcement endpoint on kali-server-mcp (Flask builds expose ``/sse``).
+UPSTREAM_SSE_PATH: Final[str] = os.environ.get("GRAPHOUND_UPSTREAM_SSE_PATH", "/sse")
 
 # ---------------------------------------------------------------------------
 # Timeout hierarchy (strictly ordered, asserted below)

@@ -48,8 +48,68 @@ The core engineering objectives are:
 ---
 
 ## Key Architectural Constraints to Respect During Implementation
-
 1. **The `localhost` Target URL Trap:** When HunXiang runs with `--public-accessible-host localhost`, `start_challenge` returns URLs like `http://localhost:<port>`. If `kali-agent` scans `localhost`, it scans its own loopback (`127.0.0.1`) instead of `hunxiang-lab`. Targets ingested by `graph.py` and permitted by `roe_proxy.py` must resolve strictly to routed `172.16.0.0/12` container IPs or the Target VM's range IP (with matching published ports allowed if used)—never `127.0.0.1` or `localhost`.
 2. **Timeout Hierarchy:** Keep timeouts strictly ordered so upstream callers do not drop connections mid-scan:
    $$\text{Kali Subprocess Timeout } (240\text{s}) < \text{RoE Proxy Upstream Timeout } (270\text{s}) < \text{Hermes MCP Timeout } (300\text{s})$$
-3. **MCP Transport Parity:** `roe_proxy.py` (`:5001`) must speak the exact MCP HTTP transport expected by `hermes` (`Streamable HTTP` on `/mcp` or `SSE`) and cleanly proxy JSON-RPC `initialize`, `tools/list`, and `tools/call` methods to `kali-server-mcp` (`127.0.0.1:5000`).
+3. **MCP Transport Parity:** `roe_proxy.py` (`:5001`) must speak the exact MCP HTTP transport expected by `hermes` (`Streamable HTTP` on `/mcp` or `SSE`) and cleanly proxy JSON-RPC `initialize`, `tools/list`, and `tools/call` methods to `kali-server-mcp` (`127.0.0.1:5000`). The proxy keeps `/mcp` Streamable HTTP towards Hermes and auto-negotiates the upstream side: `POST /mcp` first, then a legacy MCP-SSE fallback (`GET /sse` → `endpoint` announcement → `POST <endpoint>`), so a Flask `kali-server-mcp` build works without changing Hermes' config.
+
+---
+
+## Restore & Bring-Up Procedure (every evaluation run)
+
+Hermes is reset by **restoring the clean VM snapshot** (no in-guest wipe script); GraphHound's own runtime state lives in `~/GraphHound/data/` and is wiped with `./reset-run.sh`.
+
+### 1. Restore the snapshot (Agent VM / Target VM)
+
+Restore the snapshot taken from a **clean state**: no `~/.hermes/state.db*`, no `sessions/`, no `data/asset_graph.json`. A snapshot taken after a run will re-introduce history and a stale duplicate-action ledger.
+
+### 2. Re-deploy code, skill and config (no shared folders)
+
+```bash
+# Builder VM -> Agent VM (or host bridge per ENV_README.md)
+cd ~/GraphHound && git pull builder main
+git log --oneline -1          # confirm the expected commit
+# manually copy: ~/.hermes/config.yaml, ~/.hermes/.env, skill files, scout_sop.md
+```
+
+Everything the agent needs must exist on disk after restore: `mcp_servers.kali_roe` (`http://127.0.0.1:5001/mcp`, `timeout: 300`), `terminal.timeout: 240`, the disabled WAN toolsets and `approvals.deny` patterns.
+
+### 3. Validate the Python environment
+
+```bash
+cd ~/GraphHound
+/usr/bin/python3.14 -m venv .venv        # only if the snapshot lacks .venv
+source .venv/bin/activate
+python -m pytest -q                      # expect: 124 passed
+./reset-run.sh                           # no stale asset_graph.json
+```
+
+> `python3 -m venv` fails on this image because `/usr/bin/python3` reports an empty `sys.executable`; always use the explicit `/usr/bin/python3.14`.
+
+### 4. Re-establish the host tunnels (WSL / Windows host)
+
+```bash
+ssh -N -a -x -o ExitOnForwardFailure=yes -o ServerAliveInterval=30 \
+  -R 127.0.0.1:8888:LLMProvider:Port kali@192.168.87.10
+```
+
+Snapshot restore does **not** restore tunnels: they terminate on the host. Without this, Hermes hangs on its first LLM call and it looks like a proxy timeout.
+
+### 5. Start services in this order
+
+```bash
+# Tab A - Kali MCP backend (must bind loopback only)
+kali-server-mcp --ip 127.0.0.1 --port 5000
+# Tab B - RoE proxy
+cd ~/GraphHound && source .venv/bin/activate && python -m agent.core.roe_proxy
+# Tab C - Hermes
+hermes
+```
+
+### 6. Verify before scanning
+
+```bash
+cd ~/GraphHound && ./script/verify_lab.sh   # expect: failed: 0
+```
+
+Then run the stages in `scout_sop.md`: guard matrix → one real challenge → timeout/durability checks.

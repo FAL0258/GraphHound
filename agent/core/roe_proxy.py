@@ -38,6 +38,7 @@ from starlette.background import BackgroundTask
 
 from agent.core import config
 from agent.core.graph import AssetGraph
+from agent.core.mcp_sse import MCPSSEClient, MCPSSEError
 from agent.core.safety import DEFAULT_VALIDATOR, ScopeViolationError
 from tools.parsers import parse_tool_output, summarize_fallback
 
@@ -247,20 +248,32 @@ def _postprocess_sse(raw_body: bytes, tool_name: str, arguments: Mapping[str, An
 def create_app(
     upstream_transport: Optional[httpx.AsyncBaseTransport] = None,
     graph_path: Optional[str] = None,
+    upstream_mode: Optional[str] = None,
+    upstream_url: Optional[str] = None,
 ) -> FastAPI:
     """Build the proxy app.
 
-    ``upstream_transport``/``graph_path`` exist so tests can inject a mock
-    kali-server-mcp and a throw-away graph file.
+    ``upstream_transport``/``graph_path``/``upstream_mode`` exist so tests and
+    deployments can inject a mock kali-server-mcp, a throw-away graph file or an
+    explicit transport.
     """
-    app = FastAPI(title="GraphHound RoE Proxy", version="0.2.0")
+    upstream_base = (upstream_url or UPSTREAM_BASE_URL).rstrip("/")
+    app = FastAPI(title="GraphHound RoE Proxy", version="0.3.0")
     app.state.upstream_transport = upstream_transport
+    app.state.upstream_url = upstream_base
     app.state.graph_path = str(graph_path or config.ASSET_GRAPH_PATH)
     app.state.graph_lock = asyncio.Lock()
 
+    mode = (upstream_mode or config.UPSTREAM_MODE or "auto").strip().lower()
+    if mode not in ("auto", "streamable", "sse"):
+        mode = "auto"
+    app.state.upstream_mode = mode
+    app.state.sse_client = None
+    app.state.sse_lock = asyncio.Lock()
+
     def _client() -> httpx.AsyncClient:
         return httpx.AsyncClient(
-            base_url=UPSTREAM_BASE_URL,
+            base_url=upstream_base,
             timeout=float(config.ROE_PROXY_UPSTREAM_TIMEOUT),
             transport=app.state.upstream_transport,
         )
@@ -276,18 +289,18 @@ def create_app(
         async with _client() as client:
             return await client.request(
                 method=request.method,
-                url=UPSTREAM_BASE_URL + MCP_PATH,
+                url=upstream_base + MCP_PATH,
                 content=body,
                 headers=_forward_headers(request),
             )
 
-    async def _forward_stream(request: Request) -> StreamingResponse:
+    async def _forward_stream(request: Request) -> Response:
         """Pass a GET SSE stream through without buffering (MCP keep-alive)."""
         client = _client()
         try:
             upstream_request = client.build_request(
                 method=request.method,
-                url=UPSTREAM_BASE_URL + MCP_PATH,
+                url=upstream_base + MCP_PATH,
                 headers=_forward_headers(request),
             )
             upstream = await client.send(upstream_request, stream=True)
@@ -339,13 +352,104 @@ def create_app(
             headers=headers,
         )
 
+    # -- MCP-SSE transport (legacy Flask kali-server-mcp) ----------------
+
+    async def _sse_request(payload: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+        async with app.state.sse_lock:
+            client: Optional[MCPSSEClient] = app.state.sse_client
+            if client is None:
+                client = await MCPSSEClient(
+                    upstream_base,
+                    sse_path=config.UPSTREAM_SSE_PATH,
+                    timeout=float(config.ROE_PROXY_UPSTREAM_TIMEOUT),
+                    transport=app.state.upstream_transport,
+                ).open()
+                app.state.sse_client = client
+            try:
+                return await client.request(payload)
+            except MCPSSEError:
+                await client.close()
+                app.state.sse_client = None
+                raise
+
+    async def _handle_via_sse(
+        payload: Dict[str, Any],
+        request_id: Any,
+        is_tool_call: bool,
+        tool_name: str,
+        arguments: Mapping[str, Any],
+        target: str,
+        params_for_hash: Mapping[str, Any],
+    ) -> Response:
+        try:
+            message = await _sse_request(payload)
+        except MCPSSEError as exc:
+            logger.error("MCP-SSE upstream failure: %s", exc)
+            return JSONResponse(
+                status_code=200,
+                content=_jsonrpc_error(
+                    request_id,
+                    UPSTREAM_ERROR_CODE,
+                    f"kali-server-mcp speaks MCP-SSE at {config.UPSTREAM_SSE_PATH} but the "
+                    f"session failed: {exc}. Check the endpoint announcement and that "
+                    "GET /sse is reachable.",
+                    {"upstream": upstream_base, "sse_path": config.UPSTREAM_SSE_PATH},
+                ),
+            )
+        if message is None:  # notification
+            return Response(status_code=202)
+        if not is_tool_call:
+            return JSONResponse(status_code=200, content=message)
+        return await _finalize_tool_call(
+            message, tool_name, arguments, target, params_for_hash
+        )
+
+    # -- post-processing -------------------------------------------------
+
+    async def _finalize_tool_call(
+        message: Any,
+        tool_name: str,
+        arguments: Mapping[str, Any],
+        target: str,
+        params_for_hash: Mapping[str, Any],
+    ) -> Response:
+        if not isinstance(message, dict):
+            return JSONResponse(
+                status_code=502,
+                content={
+                    "error": "invalid JSON-RPC response from upstream",
+                    "raw": str(message)[:300],
+                },
+            )
+        if message.get("result") is None:  # upstream JSON-RPC error: pass through
+            return JSONResponse(status_code=200, content=message)
+
+        async with app.state.graph_lock:
+            graph = AssetGraph.load(app.state.graph_path)
+            before = graph.snapshot()
+            try:
+                processed, parsed = _postprocess_message(
+                    message, tool_name, arguments, graph, before
+                )
+                if parsed.get("ok"):
+                    graph.record_action(tool_name, target, dict(params_for_hash))
+                graph.save(app.state.graph_path)
+            except Exception as exc:  # noqa: BLE001 - never lose a real tool result
+                logger.exception("post-processing failed for %s: %s", tool_name, exc)
+                return JSONResponse(status_code=200, content=message)
+        return JSONResponse(status_code=200, content=processed)
+
+    # -- routes ----------------------------------------------------------
+
     @app.get("/healthz")
     async def healthz() -> Dict[str, Any]:
         graph = AssetGraph.load(app.state.graph_path)
         snapshot = graph.get_prompt_snapshot(top_k=1)
         return {
             "status": "ok",
-            "upstream": UPSTREAM_BASE_URL,
+            "upstream": upstream_base,
+            "upstream_mode": app.state.upstream_mode,
+            "upstream_sse_path": config.UPSTREAM_SSE_PATH,
             "graph_path": app.state.graph_path,
             "timeouts": config.TIMEOUT_HIERARCHY,
             "graph_totals": snapshot["graph_totals"],
@@ -372,8 +476,17 @@ def create_app(
         if not isinstance(arguments, Mapping):
             arguments = {}
 
-        # ---- 1. Pre-flight RoE gate ---------------------------------------
+        target = tool_name
+        params_for_hash: Dict[str, Any] = {}
         if is_tool_call:
+            target = _first_target(arguments) or tool_name
+            params_for_hash = {
+                key: value
+                for key, value in arguments.items()
+                if key not in ("timeout", "session_id", "call_id")
+            }
+
+            # ---- 1. Pre-flight RoE gate -----------------------------------
             try:
                 DEFAULT_VALIDATOR.validate_tool_arguments(tool_name, arguments)
             except ScopeViolationError as exc:
@@ -398,12 +511,6 @@ def create_app(
 
             # ---- 2. Duplicate action gate ---------------------------------
             graph = AssetGraph.load(app.state.graph_path)
-            target = _first_target(arguments) or tool_name
-            params_for_hash = {
-                key: value
-                for key, value in arguments.items()
-                if key not in ("timeout", "session_id", "call_id")
-            }
             already_ran, digest = graph.has_executed(tool_name, target, params_for_hash)
             if already_ran:
                 frontier = graph.get_frontier(top_k=config.FRONTIER_TOP_K)
@@ -431,9 +538,28 @@ def create_app(
                     ),
                 )
 
-        # ---- 3. Upstream execution ----------------------------------------
+        # ---- 3. Transport dispatch ----------------------------------------
         if request.method == "GET":
+            if app.state.upstream_mode == "sse":
+                return JSONResponse(
+                    status_code=405,
+                    content={
+                        "error": "server-initiated stream is not available while "
+                        "upstream_mode=sse (MCP-SSE upstream)"
+                    },
+                    headers={"allow": "POST"},
+                )
             return await _forward_stream(request)
+
+        if app.state.upstream_mode == "sse":
+            if payload is None:
+                return JSONResponse(
+                    status_code=400,
+                    content={"error": "expected a JSON-RPC body while upstream_mode=sse"},
+                )
+            return await _handle_via_sse(
+                payload, request_id, is_tool_call, tool_name, arguments, target, params_for_hash
+            )
 
         try:
             upstream = await _forward(request, body)
@@ -445,8 +571,8 @@ def create_app(
                     content=_jsonrpc_error(
                         request_id,
                         UPSTREAM_ERROR_CODE,
-                        f"kali-server-mcp unreachable at {UPSTREAM_BASE_URL}: {exc}",
-                        {"upstream": UPSTREAM_BASE_URL},
+                        f"kali-server-mcp unreachable at {upstream_base}: {exc}",
+                        {"upstream": upstream_base},
                     ),
                 )
             return JSONResponse(
@@ -454,69 +580,124 @@ def create_app(
                 content={"error": f"kali-server-mcp unreachable: {exc}"},
             )
 
+        # A 404/405/415 means the upstream is not a Streamable-HTTP MCP server
+        # (e.g. the Flask MCP-SSE build). Auto mode retries over SSE.
+        if upstream.status_code in (404, 405, 406, 415):
+            upstream_status = upstream.status_code
+            if app.state.upstream_mode == "auto" and payload is not None:
+                logger.warning(
+                    "upstream %s answered HTTP %s to POST %s; trying MCP-SSE %s",
+                    upstream_base,
+                    upstream_status,
+                    MCP_PATH,
+                    config.UPSTREAM_SSE_PATH,
+                )
+                try:
+                    message = await _sse_request(payload)
+                except MCPSSEError as exc:
+                    logger.error("MCP-SSE fallback failed: %s", exc)
+                    message = (
+                        f"Upstream {upstream_base}{MCP_PATH} answered HTTP {upstream_status} "
+                        "(it is not speaking Streamable HTTP) and the MCP-SSE fallback at "
+                        f"{config.UPSTREAM_SSE_PATH} failed: {exc}. "
+                        "Run ./script/verify_lab.sh to report the real transport."
+                    )
+                    return JSONResponse(
+                        status_code=200,
+                        content=_jsonrpc_error(
+                            request_id,
+                            UPSTREAM_ERROR_CODE,
+                            message,
+                            {
+                                "upstream": upstream_base + MCP_PATH,
+                                "upstream_status": upstream_status,
+                                "sse_path": config.UPSTREAM_SSE_PATH,
+                                "transport_mismatch": True,
+                            },
+                        ),
+                    )
+                app.state.upstream_mode = "sse"
+                logger.warning("upstream transport locked to MCP-SSE")
+                if message is None:
+                    return Response(status_code=202)
+                if not is_tool_call:
+                    return JSONResponse(status_code=200, content=message)
+                return await _finalize_tool_call(
+                    message, tool_name, arguments, target, params_for_hash
+                )
+            message = (
+                f"Upstream {upstream_base}{MCP_PATH} answered HTTP "
+                f"{upstream_status}: kali-server-mcp is not speaking "
+                "Streamable HTTP. Set GRAPHOUND_UPSTREAM_MODE=sse (or leave it on "
+                "'auto') and verify with ./script/verify_lab.sh."
+            )
+            logger.error(message)
+            if payload is not None:
+                return JSONResponse(
+                    status_code=200,
+                    content=_jsonrpc_error(
+                        request_id,
+                        UPSTREAM_ERROR_CODE,
+                        message,
+                        {
+                            "upstream": upstream_base + MCP_PATH,
+                            "upstream_status": upstream_status,
+                            "transport_mismatch": True,
+                        },
+                    ),
+                )
+            return JSONResponse(status_code=502, content={"error": message})
+
         if not is_tool_call:
             return _response_from_upstream(upstream)
 
+        # ---- 4. Post-processing + graph ingestion ---------------------------
         content_type = upstream.headers.get("content-type", "")
 
-        # ---- 4. Post-processing + graph ingestion --------------------------
-        async with app.state.graph_lock:
-            graph = AssetGraph.load(app.state.graph_path)
-            before = graph.snapshot()
-
+        if "application/json" in content_type:
             try:
-                if "application/json" in content_type:
-                    try:
-                        message = json.loads(upstream.content or b"{}")
-                    except json.JSONDecodeError:
-                        return _response_from_upstream(upstream)
+                message = json.loads(upstream.content or b"{}")
+            except json.JSONDecodeError:
+                return _response_from_upstream(upstream)
+            if isinstance(message, dict) and message.get("result") is not None:
+                response = await _finalize_tool_call(
+                    message, tool_name, arguments, target, params_for_hash
+                )
+                session_id = upstream.headers.get("mcp-session-id")
+                if session_id:
+                    response.headers["mcp-session-id"] = session_id
+                return response
+            return _response_from_upstream(upstream)
 
-                    if isinstance(message, dict) and message.get("result") is not None:
-                        message, parsed = _postprocess_message(
-                            message, tool_name, arguments, graph, before
-                        )
-                        if parsed.get("ok"):
-                            graph.record_action(tool_name, target, params_for_hash)
-                        graph.save(app.state.graph_path)
-                        return JSONResponse(
-                            status_code=upstream.status_code,
-                            content=message,
-                            headers={
-                                key: value
-                                for key, value in upstream.headers.items()
-                                if key.lower() == "mcp-session-id"
-                            },
-                        )
-
-                    # JSON-RPC error from upstream: pass through, keep state intact.
-                    return _response_from_upstream(upstream)
-
-                if "text/event-stream" in content_type:
+        if "text/event-stream" in content_type:
+            async with app.state.graph_lock:
+                graph = AssetGraph.load(app.state.graph_path)
+                before = graph.snapshot()
+                try:
                     rewritten, processed = _postprocess_sse(
                         upstream.content, tool_name, arguments, graph, before
                     )
                     if processed:
                         graph.record_action(tool_name, target, params_for_hash)
                     graph.save(app.state.graph_path)
-                    return _response_from_upstream(upstream, content=rewritten)
-            except Exception as exc:  # noqa: BLE001 - never lose a real tool result
-                logger.exception("post-processing failed for %s: %s", tool_name, exc)
-                return _response_from_upstream(upstream)
+                except Exception as exc:  # noqa: BLE001
+                    logger.exception("SSE post-processing failed: %s", exc)
+                    return _response_from_upstream(upstream)
+            return _response_from_upstream(upstream, content=rewritten)
 
-            # Unknown content type: never swallow the payload; log an excerpt.
-            logger.warning(
-                "unparsed MCP content-type %r; excerpt=%s",
-                content_type,
-                summarize_fallback(
-                    stdout=upstream.text if upstream.content else "",
-                    exit_code=upstream.status_code,
-                    max_chars=200,
-                ),
-            )
-            return _response_from_upstream(upstream)
+        # Unknown content type: never swallow the payload; log an excerpt.
+        logger.warning(
+            "unparsed MCP content-type %r; excerpt=%s",
+            content_type,
+            summarize_fallback(
+                stdout=upstream.text if upstream.content else "",
+                exit_code=upstream.status_code,
+                max_chars=200,
+            ),
+        )
+        return _response_from_upstream(upstream)
 
     return app
-
 
 app = create_app()
 

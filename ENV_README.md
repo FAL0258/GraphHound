@@ -149,6 +149,10 @@ SSH into the **Agent VM** (`ssh kali@192.168.87.10`) using `tmux` or separate ta
    ```bash
    cd ~/GraphHound && source .venv/bin/activate
    python -m agent.core.roe_proxy
+   # Upstream transport is auto-negotiated: POST /mcp (Streamable HTTP) or
+   # GET /sse (legacy MCP-SSE, e.g. the Flask kali-server-mcp build).
+   # Override with GRAPHOUND_UPSTREAM_MODE=auto|streamable|sse
+   # and GRAPHOUND_UPSTREAM_SSE_PATH=/sse if the announcement path differs.
    ```
 3. **Verify Tunnels & Isolation Boundaries (Tab C):**
    ```bash

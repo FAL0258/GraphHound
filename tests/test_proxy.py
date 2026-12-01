@@ -287,3 +287,50 @@ def test_proxy_timeout_matches_configuration():
     assert roe_proxy.UPSTREAM_BASE_URL == "http://127.0.0.1:5000"
     assert config.ROE_PROXY_UPSTREAM_TIMEOUT == 270
     assert config.KALI_SUBPROCESS_TIMEOUT < config.ROE_PROXY_UPSTREAM_TIMEOUT < config.HERMES_MCP_TIMEOUT
+
+class TransportMismatch(Upstream):
+    """Upstream that only speaks the legacy MCP-SSE transport (404 on /mcp)."""
+
+    def transport(self) -> httpx.MockTransport:
+        def handler(request: httpx.Request) -> httpx.Response:
+            self.requests.append(request)
+            return httpx.Response(
+                404,
+                json={"error": "Not Found", "path": request.url.path},
+                headers={"content-type": "application/json"},
+            )
+
+        return httpx.MockTransport(handler)
+
+
+def test_streamable_404_reports_transport_mismatch(tmp_path: Path):
+    upstream = TransportMismatch()
+    app = create_app(upstream_transport=upstream.transport(), graph_path=tmp_path / "g.json")
+
+    # initialize (the first call Hermes makes) must not leak a bare 404
+    init = post(app, {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}})
+    body = init.json()
+    assert body["error"]["code"] == UPSTREAM_ERROR_CODE
+    assert body["error"]["data"]["transport_mismatch"] is True
+    assert "not speaking Streamable HTTP" in body["error"]["message"]
+    assert "verify_lab.sh" in body["error"]["message"]
+
+    call = post(app, tool_call("nmap_scan", {"target": "172.20.0.10"}))
+    assert call.json()["error"]["data"]["upstream_status"] == 404
+
+
+def test_healthz_exposes_timeout_hierarchy(tmp_path: Path):
+    app = create_app(upstream_transport=Upstream().transport(), graph_path=tmp_path / "g.json")
+    response = get(app, "/healthz")
+    body = response.json()
+    assert body["status"] == "ok"
+    assert body["timeouts"] == config.TIMEOUT_HIERARCHY
+    assert body["upstream"].endswith(":5000")
+
+
+def test_proxy_timeout_matches_configuration():
+    from agent.core import roe_proxy
+
+    assert roe_proxy.UPSTREAM_BASE_URL == "http://127.0.0.1:5000"
+    assert config.ROE_PROXY_UPSTREAM_TIMEOUT == 270
+    assert config.KALI_SUBPROCESS_TIMEOUT < config.ROE_PROXY_UPSTREAM_TIMEOUT < config.HERMES_MCP_TIMEOUT
