@@ -523,7 +523,7 @@ def create_app(
         # /api/command is the generic shell tool: allow target-less commands
         # (id, cat /flag) while keeping destructive-binary and loopback hygiene.
         require_target = not path.rstrip("/").endswith("/api/command")
-        dedupe = path.startswith("/api/tools/")
+        dedupe = path.startswith(("/api/tools/", "/mcp/tools/"))
         target = _first_target(payload or {}) or tool_name
 
         if is_write and payload is not None:

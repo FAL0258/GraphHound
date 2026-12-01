@@ -32,6 +32,11 @@ class FlaskUpstream:
         def handler(request: httpx.Request) -> httpx.Response:
             self.calls.append(request)
             path = request.url.path
+            if path.startswith("/mcp/tools/kali_tools/"):
+                return httpx.Response(
+                    200,
+                    json={"success": True, "output": self.output, "exit_code": 0},
+                )
             if path == "/health":
                 return httpx.Response(200, json={"status": "healthy", "tools_available": True})
             if path == "/api/tools/nmap":
@@ -153,6 +158,21 @@ def test_generic_commands_are_not_deduplicated(tmp_path: Path):
     assert call(app, "POST", "/api/command", payload).status_code == 200
     assert call(app, "POST", "/api/command", payload).status_code == 200
     assert len(upstream.calls) == 2
+
+
+def test_mcp_tool_facade_is_also_intercepted_and_deduped(tmp_path: Path):
+    """server.py also exposes /mcp/tools/kali_tools/<tool> - cover both shapes."""
+    upstream = FlaskUpstream()
+    app = make_app(tmp_path, upstream)
+    payload = {"target": "172.20.0.10", "ports": "8080"}
+
+    first = call(app, "POST", "/mcp/tools/kali_tools/nmap", payload)
+    assert first.status_code == 200
+    assert "Graph Δ" in first.json()["output"]
+
+    second = call(app, "POST", "/mcp/tools/kali_tools/nmap", payload)
+    assert second.json()["duplicate_action"] is True
+    assert len(upstream.calls) == 1
 
 
 def test_upstream_unreachable_returns_502(tmp_path: Path):
