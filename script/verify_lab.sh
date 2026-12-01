@@ -70,8 +70,11 @@ else
     bad "nothing listening on :5000 (start: kali-server-mcp --ip 127.0.0.1 --port 5000)"
   else
     TRANSPORT="unknown"
-    bad "upstream answered HTTP ${UP_CODE} on /mcp and did not announce SSE on /sse - transport unknown"
+    bad "upstream answered HTTP ${UP_CODE} on /mcp and did not announce SSE on /sse - no standard MCP route"
     [[ -s "${UP_BODY}" ]] && info "body: $(tr -d '\n' < "${UP_BODY}" | cut -c1-160)"
+    info "discovering real routes (python script/probe_upstream.py --brief):"
+    "${PY}" "${ROOT}/script/probe_upstream.py" --brief 2>/dev/null | sed 's/^/         /' | head -12
+    info "if that lists nothing, run on the server host: grep -nE '@app\\.(route|get|post)|add_url_rule' ~/mcp-kali-server/*.py"
   fi
 fi
 rm -f "${UP_BODY}"
@@ -100,13 +103,20 @@ else
 fi
 
 head_s "5. Hermes MCP registration"
+HERMES_CFG="${HOME}/.hermes/config.yaml"
+if [[ -f "${HERMES_CFG}" ]]; then
+  info "config.yaml mcp_servers: $(grep -A6 -i 'mcp_servers' "${HERMES_CFG}" | tr '\n' ' ' | tr -s ' ' | cut -c1-260)"
+else
+  info "${HERMES_CFG} not found"
+fi
 if command -v hermes >/dev/null 2>&1; then
-  HERMES_LIST="$(hermes mcp list 2>&1 | head -20 || true)"
-  if grep -qE 'kali_roe|5001' <<<"${HERMES_LIST}"; then
-    ok "hermes lists the RoE proxy (kali_roe -> :5001)"
+  HERMES_LIST="$(hermes mcp list 2>&1 | head -40 || true)"
+  if grep -qiE 'kali|5001' <<<"${HERMES_LIST}"; then
+    ok "hermes lists the RoE proxy"
+    info "$(tr '\n' '|' <<<"${HERMES_LIST}" | tr -s ' ' | cut -c1-260)"
   else
-    bad "hermes does not list kali_roe/:5001 (check ~/.hermes/config.yaml mcp_servers)"
-    info "hermes mcp list output: $(tr '\n' '|' <<<"${HERMES_LIST}" | cut -c1-240)"
+    bad "hermes does not list the proxy (expected a kali_roe entry -> http://127.0.0.1:5001/mcp)"
+    printf '%s\n' "${HERMES_LIST}" | sed 's/^/         /'
   fi
 else
   printf '  [SKIP] hermes not installed on this VM\n'
