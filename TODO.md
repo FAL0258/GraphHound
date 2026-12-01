@@ -1,5 +1,5 @@
 ## Phase 1: Workspace Initialization (`~/GraphHound`)
-- [ ] Initialize the repository layout under `~/GraphHound` with Python `.venv` and `pyproject.toml` / `requirements.txt` (`networkx`, `pydantic`, `httpx`, `fastapi`/`uvicorn` or `aiohttp`/`mcp` SDK, `pytest`):
+- [x] Initialize the repository layout under `~/GraphHound` with Python `.venv` and `pyproject.toml` / `requirements.txt` (`networkx`, `pydantic`, `httpx`, `fastapi`/`uvicorn` or `aiohttp`/`mcp` SDK, `pytest`):
   ```text
   ~/GraphHound/
   ├── agent/
@@ -18,21 +18,21 @@
   ├── tests/                   # Unit tests for safety, parsers, graph deltas, and proxy
   └── scout_sop.md             # Agent reconnaissance SOP & tool usage heuristics
   ```
-- [ ] Add `.gitignore` excluding `.venv/`, `__pycache__/`, `data/asset_graph.json`, and runtime logs.
+- [x] Add `.gitignore` excluding `.venv/`, `__pycache__/`, `data/asset_graph.json`, and runtime logs.
 
 ## Phase 2: Deterministic Scope & Command Guardrails (`agent/core/safety.py`)
-- [ ] Implement IP/CIDR/URL extraction and validation across tool arguments and raw shell strings:
+- [x] Implement IP/CIDR/URL extraction and validation across tool arguments and raw shell strings:
   - **Allow:** `172.16.0.0/12` (challenge container bridges) and the active Target Range VM IP (`192.168.87.20`).
   - **Block:** `127.0.0.0/8`, `localhost`, `0.0.0.0`, `::1`, management subnets (`192.168.87.0/24` host/self IPs`), internal ports `:5000` / `:8888`, and any public/WAN IP.
-- [ ] Detect `http://localhost:<port>` or `127.0.0.1:<port>` target mistakes and return an explicit, actionable RoE rejection message instructing the agent to use the Target VM range IP or `172.16.x.x` container address.
-- [ ] Enforce command hygiene: reject destructive system binaries (`iptables`, `nmcli`, `ip route`, `shutdown`, `reboot`, `rm -rf`) and unbounded flood flags (`nmap -T5`, `--min-rate` above safe lab thresholds).
+- [x] Detect `http://localhost:<port>` or `127.0.0.1:<port>` target mistakes and return an explicit, actionable RoE rejection message instructing the agent to use the Target VM range IP or `172.16.x.x` container address.
+- [x] Enforce command hygiene: reject destructive system binaries (`iptables`, `nmcli`, `ip route`, `shutdown`, `reboot`, `rm -rf`) and unbounded flood flags (`nmap -T5`, `--min-rate` above safe lab thresholds).
 
 ## Phase 3: NetworkX State Graph Engine (`agent/core/graph.py`)
-- [ ] Define typed graph schema using `networkx.MultiDiGraph` (or `DiGraph`):
+- [x] Define typed graph schema using `networkx.MultiDiGraph` (or `DiGraph`):
   - **Node types:** `Host` (IP/hostname, status), `Port` (`host:proto:port`, state), `Service` (product, version, banner), `Endpoint` (URL path, HTTP status, content-type, parameters), `Finding` (vulnerability class, evidence, confidence, CVE/CWE), and `Execution` (command hash, timestamp, exit status—to prevent duplicate scans).
   - **Edge types:** `HAS_PORT`, `RUNS_SERVICE`, `EXPOSES_ENDPOINT`, `HAS_FINDING`, `REDIRECTS_TO`.
-- [ ] Implement atomic persistence (`load()` / `save()`) to `data/asset_graph.json` using write-to-temp + `os.replace()` so concurrent MCP calls cannot corrupt the JSON file.
-- [ ] Implement `ingest_observation()` and `compute_top_k_delta(k=10)`:
+- [x] Implement atomic persistence (`load()` / `save()`) to `data/asset_graph.json` using write-to-temp + `os.replace()` so concurrent MCP calls cannot corrupt the JSON file.
+- [x] Implement `ingest_observation()` and `compute_top_k_delta(k=10)`:
   - Diff pre-call vs. post-call graph state (newly discovered nodes, changed attributes, newly unlocked endpoints/services).
   - Rank frontier nodes (e.g., untested CGI/dynamic endpoints, versioned services with known CVEs, non-404 status codes, unauthenticated forms/params) and emit a compact Markdown/JSON **Top-$K$ Graph Delta** summary.
   - Flag redundant commands when a tool call produces zero graph delta on an already-scanned `(target, tool, args)` tuple.

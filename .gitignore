@@ -222,3 +222,13 @@ __marimo__/
 .hermes
 mcp-kali-server
 hunxiang
+
+# ---------------------------------------------------------------------------
+# GraphHound runtime state (regenerated every run; wiped by reset-run.sh)
+# ---------------------------------------------------------------------------
+data/asset_graph.json
+data/asset_graph.json.*
+data/*.jsonl
+data/logs/
+data/*.tmp
+!data/.gitkeep

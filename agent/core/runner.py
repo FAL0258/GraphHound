@@ -7,9 +7,10 @@ from typing import Any, Dict, Optional
 
 import httpx
 
+from agent.core import config
 from agent.core.graph import AssetGraph
 from agent.core.safety import DEFAULT_VALIDATOR, ScopeViolationError, enforce_scope
-from agent.tools.parsers import (
+from tools.parsers import (
     parse_ffuf_json,
     parse_gobuster_text,
     parse_http_response,
@@ -29,8 +30,8 @@ class ScoutRunner:
 
     def __init__(
         self,
-        graph_path: str | Path = "asset_graph.json",
-        dossier_path: str | Path = "failure_dossier.jsonl",
+        graph_path: str | Path = config.ASSET_GRAPH_PATH,
+        dossier_path: str | Path = config.FAILURE_DOSSIER_PATH,
         max_turns: int = 20,
     ) -> None:
         self.graph = AssetGraph.load(graph_path)

@@ -1,18 +1,25 @@
-# Save as ~/asm-agent/agent/core/roe_proxy.py
+# Save as ~/GraphHound/agent/core/roe_proxy.py
+#
+# NOTE: Phase 5 (full MCP Streamable-HTTP interception + graph ingestion) lands
+# in this module; Phase 2/3 only need the wire-level guard here so the proxy can
+# never forward an out-of-scope call.
 import httpx
 import uvicorn
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 
+from agent.core import config
 from agent.core.safety import (
     DEFAULT_VALIDATOR,
     ScopeViolationError,
     validate_raw_shell_string,
 )
 
-KALI_MCP_BACKEND = "http://127.0.0.1:5000"
+KALI_MCP_BACKEND = f"http://{config.KALI_MCP_HOST}:{config.KALI_MCP_PORT}"
 app = FastAPI()
-client = httpx.AsyncClient(base_url=KALI_MCP_BACKEND, timeout=60.0)
+client = httpx.AsyncClient(
+    base_url=KALI_MCP_BACKEND, timeout=float(config.ROE_PROXY_UPSTREAM_TIMEOUT)
+)
 
 
 @app.api_route("/{path:path}", methods=["GET", "POST"])
@@ -51,7 +58,7 @@ async def guarded_forward(path: str, request: Request):
 
 
 if __name__ == "__main__":
-    uvicorn.run(app, host="127.0.0.1", port=5001)
+    uvicorn.run(app, host=config.ROE_PROXY_HOST, port=config.ROE_PROXY_PORT)
 
 
 """

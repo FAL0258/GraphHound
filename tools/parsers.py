@@ -7,7 +7,6 @@ from typing import Any, Dict, List, Optional
 from urllib.parse import urlparse
 
 from agent.core.graph import AssetGraph, ScanStatus
-
 # HTTP-like service names emitted by Nmap service probes
 HTTP_SERVICE_TOKENS = ("http", "ssl/http", "https", "http-alt", "http-proxy", "werkzeug", "uvicorn", "nginx", "apache")
 

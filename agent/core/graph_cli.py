@@ -1,16 +1,22 @@
-# Save as ~/asm-agent/agent/core/graph_cli.py
+# Save as ~/GraphHound/agent/core/graph_cli.py
 import argparse
 import json
+
+from agent.core import config
 from agent.core.graph import AssetGraph, ScanStatus
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="GraphScout O(1) State Graph CLI")
-    parser.add_argument("--db", default="asset_graph.json", help="Path to asset_graph.json")
+    parser = argparse.ArgumentParser(description="GraphHound asset-graph CLI")
+    parser.add_argument(
+        "--db",
+        default=str(config.ASSET_GRAPH_PATH),
+        help="Path to asset_graph.json",
+    )
     sub = parser.add_subparsers(dest="cmd", required=True)
 
-    snap_p = sub.add_parser("snapshot", help="Return O(1) top-k frontier snapshot")
-    snap_p.add_argument("--top-k", type=int, default=5)
+    snap_p = sub.add_parser("snapshot", help="Return the Top-K frontier snapshot")
+    snap_p.add_argument("--top-k", type=int, default=config.FRONTIER_TOP_K)
 
     check_p = sub.add_parser("record-action", help="Check/record MD5 action deduplication")
     check_p.add_argument("--tool", required=True)

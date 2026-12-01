@@ -1,0 +1,159 @@
+"""Central configuration for the GraphHound RoE proxy / graph engine.
+
+Contains only deterministic constants: subnet boundaries, filesystem paths,
+the timeout hierarchy, and prompt-context (Top-K) budgets.
+
+Nothing in this module performs I/O or imports project code, so it is safe to
+import from tests, the MCP proxy, the graph engine and CLI helpers alike.
+"""
+
+from __future__ import annotations
+
+import ipaddress
+from pathlib import Path
+from typing import Final
+
+# ---------------------------------------------------------------------------
+# Paths
+# ---------------------------------------------------------------------------
+PROJECT_ROOT: Final[Path] = Path(__file__).resolve().parents[2]
+DATA_DIR: Final[Path] = PROJECT_ROOT / "data"
+ASSET_GRAPH_PATH: Final[Path] = DATA_DIR / "asset_graph.json"
+FAILURE_DOSSIER_PATH: Final[Path] = DATA_DIR / "failure_dossier.jsonl"
+LOG_DIR: Final[Path] = DATA_DIR / "logs"
+
+# ---------------------------------------------------------------------------
+# Rules of Engagement (RoE) network scope
+# ---------------------------------------------------------------------------
+#: Docker challenge bridges on the Target Range VM (source of routed targets).
+CHALLENGE_CIDR: Final[str] = "172.16.0.0/12"
+#: The only authorized Management-LAN address (Target Range VM itself).
+TARGET_VM_IP: Final[str] = "192.168.87.20"
+TARGET_VM_CIDR: Final[str] = f"{TARGET_VM_IP}/32"
+
+#: Everything a scan is allowed to touch.
+ALLOWED_TARGET_CIDRS: Final[tuple[str, ...]] = (CHALLENGE_CIDR, TARGET_VM_CIDR)
+
+#: Management LAN shared by the Agent VM, Target VM and the hypervisor host.
+MGMT_SUBNET: Final[str] = "192.168.87.0/24"
+AGENT_VM_IP: Final[str] = "192.168.87.10"
+HOST_BRIDGE_IP: Final[str] = "192.168.87.1"
+
+#: Networks that must never be scanned, even though they are "private".
+BLOCKED_CIDRS: Final[tuple[str, ...]] = (
+    "0.0.0.0/8",  # "this network" / wildcard binds
+    "127.0.0.0/8",  # loopback: hits the Agent VM itself, not the challenge
+    "169.254.0.0/16",  # link-local / cloud metadata
+    "224.0.0.0/4",  # multicast
+    "240.0.0.0/4",  # reserved
+    "::1/128",  # IPv6 loopback
+    "fc00::/7",  # IPv6 unique-local
+    "fe80::/10",  # IPv6 link-local
+)
+
+#: Literal hostnames that always resolve to the Agent VM (self-scan trap).
+BLOCKED_HOSTNAMES: Final[frozenset[str]] = frozenset(
+    {
+        "localhost",
+        "localhost.localdomain",
+        "localhost6",
+        "localhost6.localdomain6",
+        "ip6-localhost",
+        "ip6-loopback",
+        "ip6-localnet",
+        "broadcasthost",
+        "0.0.0.0",
+        "::",
+        "::1",
+        "metadata.google.internal",
+    }
+)
+
+#: Hostnames that are explicitly resolvable into the lab (kept empty by default:
+#: the air-gapped range is addressed by IP, so an empty set is the safe default).
+ALLOWED_HOSTNAMES: Final[frozenset[str]] = frozenset({"hunxiang-lab", "target-vm"})
+
+#: Control-plane ports (kali-server-mcp, LLM reverse tunnel). Never probe them
+#: as "targets": they are the agent's own infrastructure.
+CONTROL_PLANE_PORTS: Final[frozenset[int]] = frozenset({5000, 8888})
+
+#: MCP / proxy listeners.
+KALI_MCP_HOST: Final[str] = "127.0.0.1"
+KALI_MCP_PORT: Final[int] = 5000
+ROE_PROXY_HOST: Final[str] = "127.0.0.1"
+ROE_PROXY_PORT: Final[int] = 5001
+ROE_PROXY_MCP_PATH: Final[str] = "/mcp"
+
+# ---------------------------------------------------------------------------
+# Timeout hierarchy (strictly ordered, asserted below)
+# ---------------------------------------------------------------------------
+#: Timeout for the Kali subprocess executed by kali-server-mcp.
+KALI_SUBPROCESS_TIMEOUT: Final[int] = 240
+#: Timeout the RoE proxy allows for the upstream MCP call.
+ROE_PROXY_UPSTREAM_TIMEOUT: Final[int] = 270
+#: Timeout Hermes applies to the MCP server connection.
+HERMES_MCP_TIMEOUT: Final[int] = 300
+#: Short-lived helper calls (health checks, single HTTP probes).
+HTTP_PROBE_TIMEOUT: Final[int] = 30
+
+TIMEOUT_HIERARCHY: Final[dict[str, int]] = {
+    "kali_subprocess": KALI_SUBPROCESS_TIMEOUT,
+    "roe_proxy_upstream": ROE_PROXY_UPSTREAM_TIMEOUT,
+    "hermes_mcp": HERMES_MCP_TIMEOUT,
+}
+
+
+def validate_timeout_hierarchy() -> None:
+    """Raise ``ValueError`` unless 240s < 270s < 300s holds.
+
+    Called at import time so a mis-edit can never silently invert the ordering
+    (an inverted hierarchy makes upstream callers drop live scans).
+    """
+    if not (
+        KALI_SUBPROCESS_TIMEOUT
+        < ROE_PROXY_UPSTREAM_TIMEOUT
+        < HERMES_MCP_TIMEOUT
+    ):
+        raise ValueError(
+            "Timeout hierarchy violated: expected "
+            f"kali_subprocess ({KALI_SUBPROCESS_TIMEOUT}s) < "
+            f"roe_proxy_upstream ({ROE_PROXY_UPSTREAM_TIMEOUT}s) < "
+            f"hermes_mcp ({HERMES_MCP_TIMEOUT}s)"
+        )
+
+
+validate_timeout_hierarchy()
+
+# ---------------------------------------------------------------------------
+# Graph / prompt-context budgets
+# ---------------------------------------------------------------------------
+#: Maximum number of nodes reported back to the LLM per tool call.
+TOP_K_DELTA: Final[int] = 10
+#: Maximum number of frontier nodes reported in a prompt snapshot.
+FRONTIER_TOP_K: Final[int] = 10
+#: Hard cap for the Markdown delta so a single response cannot blow the context.
+MAX_DELTA_MARKDOWN_CHARS: Final[int] = 1500
+#: Hard cap for the fallback diagnostic excerpt (Phase 4).
+MAX_DIAGNOSTIC_CHARS: Final[int] = 1500
+
+# ---------------------------------------------------------------------------
+# Command-hygiene thresholds
+# ---------------------------------------------------------------------------
+#: Highest nmap timing template allowed in the shared lab network (-T5 floods).
+MAX_TIMING_TEMPLATE: Final[int] = 4
+#: Highest packet rate (packets/second) allowed for --min-rate / --max-rate.
+MAX_PACKET_RATE: Final[int] = 1000
+#: Default bounded scanner invocations advertised by scout_sop.md.
+SAFE_NMAP_ARGS: Final[tuple[str, ...]] = ("-sV", "-Pn", "-T4", "--top-ports", "1000")
+
+# ---------------------------------------------------------------------------
+# Pre-parsed network objects (cheap, import once)
+# ---------------------------------------------------------------------------
+ALLOWED_NETWORKS: Final[tuple[ipaddress.IPv4Network | ipaddress.IPv6Network, ...]] = tuple(
+    ipaddress.ip_network(cidr, strict=False) for cidr in ALLOWED_TARGET_CIDRS
+)
+BLOCKED_NETWORKS: Final[tuple[ipaddress.IPv4Network | ipaddress.IPv6Network, ...]] = tuple(
+    ipaddress.ip_network(cidr, strict=False) for cidr in BLOCKED_CIDRS
+)
+MGMT_NETWORK: Final[ipaddress.IPv4Network] = ipaddress.ip_network(MGMT_SUBNET, strict=False)
+TARGET_VM_ADDRESS: Final[ipaddress.IPv4Address] = ipaddress.ip_address(TARGET_VM_IP)

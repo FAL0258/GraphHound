@@ -1,149 +1,683 @@
+"""Deterministic Rules-of-Engagement (RoE) guardrails.
+
+This module is the *only* place that decides whether a target or a command is
+allowed to run. It is intentionally boring: pure functions, explicit CIDR
+maths and stable error strings. No LLM, no heuristics that can be talked out
+of a decision.
+
+Scope (see ``agent/core/config.py`` and ``README.md``):
+
+* **Allow** ``172.16.0.0/12`` (routed challenge containers) and the Target
+  Range VM address ``192.168.87.20`` only.
+* **Block** loopback (``127.0.0.0/8``, ``localhost``, ``::1``), wildcard binds
+  (``0.0.0.0``), the rest of the management LAN (``192.168.87.0/24``), the
+  control plane ports (``5000`` MCP, ``8888`` LLM tunnel) and any public/WAN
+  address.
+
+Every rejection carries a remediation hint so the agent can fix the call in
+the next turn instead of retrying the same mistake.
+"""
+
+from __future__ import annotations
+
 import functools
 import ipaddress
 import re
 import shlex
-from typing import Any, Callable, Iterable, List, Optional, Sequence
+from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Sequence
 from urllib.parse import urlparse
+
+from agent.core import config
+
+# ---------------------------------------------------------------------------
+# Error types
+# ---------------------------------------------------------------------------
 
 
 class ScopeViolationError(PermissionError):
-    """Raised when an operational action violates Rules of Engagement (RoE)."""
+    """Raised when a target or command violates the Rules of Engagement."""
 
 
-# Default authorized network boundaries (Docker lab bridge + loopback)
-DEFAULT_ALLOWED_CIDRS = (
-    ipaddress.ip_network("172.16.0.0/12"),
-    ipaddress.ip_network("127.0.0.1/32"),
-)
+class LoopbackTargetError(ScopeViolationError):
+    """Target resolves to the Agent VM itself (the ``localhost`` trap)."""
 
-# Strict FQDN scope pattern
-DEFAULT_FQDN_REGEX = re.compile(r"^[a-zA-Z0-9-]+\.(internal|local|corp)$")
 
-# Read-only HTTP telemetry methods
+class WildcardTargetError(ScopeViolationError):
+    """Target is a wildcard/unspecified address such as ``0.0.0.0``."""
+
+
+class ManagementTargetError(ScopeViolationError):
+    """Target sits on the management LAN (agent/self/hypervisor addresses)."""
+
+
+class OutOfScopeTargetError(ScopeViolationError):
+    """Target is a public/WAN address or a private address outside the lab."""
+
+
+class ControlPlaneTargetError(ScopeViolationError):
+    """Target points at the agent control plane (kali MCP / LLM tunnel)."""
+
+
+class CommandViolationError(ScopeViolationError):
+    """Shell command failed the hygiene gate."""
+
+
+class DestructiveCommandError(CommandViolationError):
+    """Command would mutate the agent host, network stack or filesystem."""
+
+
+class FloodRateError(CommandViolationError):
+    """Scanner flags would flood the shared lab network."""
+
+
+# ---------------------------------------------------------------------------
+# Static policy tables
+# ---------------------------------------------------------------------------
+
+#: Read-only HTTP verbs. Anything that mutates state needs a human decision.
 ALLOWED_HTTP_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
 
-# Shell meta-characters forbidden in CLI arguments
-FORBIDDEN_SHELL_CHARS = re.compile(r"[;&|`$><\n\r]")
+#: Shell metacharacters that only make sense for command chaining/substitution.
+FORBIDDEN_SHELL_CHARS = re.compile(r"[;|`$\n\r<>]")
 
-# Whitelisted CLI reconnaissance binaries and forbidden mutating/script flags
-ALLOWED_BINARIES = frozenset({"nmap", "ffuf", "gobuster", "curl"})
-FORBIDDEN_CLI_FLAGS = frozenset({
-    "--script", "-sC", "-oN", "-oG", "-oA", "-X", "--request", "-d", "--data", "--data-raw"
-})
+#: Explicit chaining operators (a bare '&' stays legal inside URL query strings).
+SHELL_CHAIN_PATTERN = re.compile(r"&&|\|\|")
+
+#: Binaries that mutate the host, the network stack, or the agent runtime.
+DESTRUCTIVE_BINARIES = frozenset(
+    {
+        "iptables",
+        "ip6tables",
+        "nft",
+        "ufw",
+        "firewall-cmd",
+        "netfilter-persistent",
+        "nmcli",
+        "ip",
+        "ifconfig",
+        "route",
+        "systemctl",
+        "service",
+        "shutdown",
+        "reboot",
+        "halt",
+        "poweroff",
+        "init",
+        "kill",
+        "pkill",
+        "killall",
+        "rm",
+        "rmdir",
+        "mv",
+        "cp",
+        "dd",
+        "mkfs",
+        "mount",
+        "umount",
+        "chmod",
+        "chown",
+        "useradd",
+        "userdel",
+        "usermod",
+        "passwd",
+        "sudo",
+        "su",
+        "docker",
+        "docker-compose",
+        "podman",
+        "apt",
+        "apt-get",
+        "dpkg",
+        "pip",
+        "pip3",
+        "npm",
+        "crontab",
+        "modprobe",
+        "insmod",
+        "sysctl",
+        "hostnamectl",
+        "timedatectl",
+        "visudo",
+        "bash",
+        "sh",
+        "zsh",
+        "python",
+        "python3",
+        "perl",
+        "ruby",
+    }
+)
+
+#: Reconnaissance binaries the proxy is willing to forward.
+ALLOWED_BINARIES = frozenset(
+    {
+        "nmap",
+        "ffuf",
+        "gobuster",
+        "dirb",
+        "feroxbuster",
+        "curl",
+        "httpx",
+        "whatweb",
+        "nikto",
+        "nuclei",
+        "wpscan",
+        "sqlmap",
+        "dig",
+        "host",
+        "nslookup",
+        "whois",
+        "nc",
+        "ncat",
+        "openssl",
+        "searchsploit",
+    }
+)
+
+#: Flags that hand control to a script engine or write artefacts to disk.
+FORBIDDEN_GENERIC_FLAGS = frozenset(
+    {
+        "--script",
+        "--script-args",
+        "--script-args-file",
+        "--os-shell",
+        "--os-pwn",
+        "--os-cmd",
+        "--file-write",
+        "--file-dest",
+        "--eval",
+        "-K",
+        "--config",
+        "-iR",
+        "--iflist",
+        "--spoof-mac",
+    }
+)
+
+#: nmap flags that write scan output to a file (``-oX -`` stays allowed).
+FORBIDDEN_NMAP_OUTPUT_FLAGS = frozenset({"-oN", "-oG", "-oA", "-oS", "-oH"})
+
+#: curl/ffuf/wpscan flags that mutate the target or touch the filesystem.
+FORBIDDEN_WRITE_FLAGS = frozenset(
+    {"-d", "--data", "--data-raw", "--data-binary", "--data-urlencode", "-F", "--form", "-T", "--upload-file", "-o", "-O", "--output"}
+)
+
+#: Reasonable file extensions that identify a local wordlist/path argument.
+_LOCAL_FILE_SUFFIXES = (
+    ".txt",
+    ".json",
+    ".xml",
+    ".list",
+    ".lst",
+    ".csv",
+    ".conf",
+    ".yaml",
+    ".yml",
+    ".html",
+    ".md",
+)
+
+_URL_PREFIXES = ("http://", "https://")
+_IPV4_RE = re.compile(r"^\d{1,3}(?:\.\d{1,3}){3}$")
+_HOST_PORT_RE = re.compile(r"^(?P<host>[A-Za-z0-9._-]+):(?P<port>\d{1,5})$")
+_FQDN_RE = re.compile(r"^(?=[a-zA-Z0-9-.]{1,253}$)(?:[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)+[a-zA-Z]{2,63}$")
+_URL_IN_TEXT_RE = re.compile(r"\bhttps?://[^\s'\"<>]+", re.IGNORECASE)
+
+_LOCALHOST_HINT = (
+    "This is the localhost self-scan trap: localhost/127.0.0.1 belongs to the "
+    "Agent VM, so the scan never reaches the challenge container. HunXiang may "
+    "hand back 'http://localhost:<port>'. Rewrite it to the published port on the "
+    f"Target Range VM (http://{config.TARGET_VM_IP}:<port>) or to the routed "
+    f"container address inside {config.CHALLENGE_CIDR}."
+)
+
+#: Wildcard/unspecified bind addresses (never a real scan target).
+_WILDCARD_HOSTS = frozenset({"0.0.0.0", "::", "[::]", "*"})
+
+
+# ---------------------------------------------------------------------------
+# Small helpers
+# ---------------------------------------------------------------------------
+
+
+def _allowed_cidrs_text() -> str:
+    return ", ".join(config.ALLOWED_TARGET_CIDRS)
+
+
+def normalize_host(value: str) -> str:
+    """Lowercase/strip a host token and remove IPv6 brackets or a port suffix."""
+    host = str(value).strip().lower().rstrip(".")
+    if host.startswith("[") and "]" in host:
+        host = host[1 : host.index("]")]
+    elif host.count(":") == 1:
+        candidate, _, port = host.partition(":")
+        if port.isdigit():
+            host = candidate
+    return host
+
+
+def _is_loopback_name(host: str) -> bool:
+    return host in config.BLOCKED_HOSTNAMES or host.endswith(".localhost")
+
+
+def is_localhost(value: str) -> bool:
+    """True when ``value`` is the Agent VM itself (loopback name or IP)."""
+    host = normalize_host(value)
+    if not host:
+        return False
+    if _is_loopback_name(host):
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
+def _target_hint(host: str) -> str:
+    if _is_loopback_name(host):
+        return _LOCALHOST_HINT
+    if ":" in host:
+        return (
+            "Only http/https URLs are valid scan targets; the host must be a "
+            f"routed lab IP ({_allowed_cidrs_text()})."
+        )
+    return (
+        f"Allowed targets are {_allowed_cidrs_text()} only. Ask HunXiang for the "
+        "challenge's routed 172.16.x.x container IP, or use the Target Range VM "
+        f"address {config.TARGET_VM_IP} with its published port."
+    )
+
+
+# ---------------------------------------------------------------------------
+# Validator
+# ---------------------------------------------------------------------------
 
 
 class ScopeValidator:
-    """Deterministic, non-LLM Rules of Engagement (RoE) validator."""
+    """Deterministic, non-LLM Rules of Engagement validator."""
 
     def __init__(
         self,
-        allowed_cidrs: Iterable[str] = ("172.16.0.0/12", "127.0.0.1/32"),
-        fqdn_pattern: str = r"^[a-zA-Z0-9-]+\.(internal|local|corp)$",
+        allowed_cidrs: Iterable[str] = config.ALLOWED_TARGET_CIDRS,
+        blocked_cidrs: Iterable[str] = config.BLOCKED_CIDRS,
+        management_cidr: str = config.MGMT_SUBNET,
+        control_plane_ports: Iterable[int] = config.CONTROL_PLANE_PORTS,
+        allowed_hostnames: Iterable[str] = config.ALLOWED_HOSTNAMES,
     ) -> None:
         self.allowed_networks = [
             ipaddress.ip_network(cidr, strict=False) for cidr in allowed_cidrs
         ]
-        self.fqdn_regex = re.compile(fqdn_pattern)
+        self.blocked_networks = [
+            ipaddress.ip_network(cidr, strict=False) for cidr in blocked_cidrs
+        ]
+        self.management_network = ipaddress.ip_network(management_cidr, strict=False)
+        self.control_plane_ports = frozenset(int(p) for p in control_plane_ports)
+        self.allowed_hostnames = frozenset(h.lower() for h in allowed_hostnames)
 
-    def validate_host(self, host: str) -> None:
-        """Verify target host is either an in-scope IPv4 address or whitelisted FQDN."""
-        if not host or not isinstance(host, str):
+    # -- targets ---------------------------------------------------------
+
+    def validate_host(self, host: str) -> str:
+        """Validate a host/IP token and return its normalized form."""
+        if host is None or not isinstance(host, str) or not host.strip():
             raise ScopeViolationError("Empty or invalid target host.")
 
-        clean_host = host.strip().lower()
-        # Strip IPv6 brackets or port suffix if passed accidentally
-        if ":" in clean_host and not clean_host.startswith("["):
-            clean_host = clean_host.split(":", 1)[0]
+        clean = normalize_host(host)
+        if not clean:
+            raise ScopeViolationError(f"Empty or invalid target host: {host!r}.")
+
+        if clean in _WILDCARD_HOSTS:
+            raise WildcardTargetError(
+                f"RoE rejection: '{host}' is a wildcard bind address, not a host. "
+                f"Use the concrete challenge IP from {config.CHALLENGE_CIDR}."
+            )
+
+        if _is_loopback_name(clean):
+            raise LoopbackTargetError(
+                f"RoE rejection: '{host}' points at the Agent VM loopback. {_LOCALHOST_HINT}"
+            )
 
         try:
-            ip_obj = ipaddress.ip_address(clean_host)
-            if not any(ip_obj in net for net in self.allowed_networks):
-                raise ScopeViolationError(
-                    f"Target IP '{ip_obj}' is outside authorized CIDRs: "
-                    f"{[str(n) for n in self.allowed_networks]}"
-                )
-            return
+            address = ipaddress.ip_address(clean)
         except ValueError:
-            # Not an IP literal; validate against strict FQDN allowlist
-            if not self.fqdn_regex.match(clean_host):
-                raise ScopeViolationError(
-                    f"Target FQDN '{clean_host}' violates scope pattern '{self.fqdn_regex.pattern}'."
-                )
+            return self._validate_hostname(clean, host)
 
-    def validate_url(self, url: str) -> None:
-        """Validate scheme, hostname, and absence of credentials in target URL."""
-        parsed = urlparse(url)
-        if parsed.scheme not in ("http", "https"):
-            raise ScopeViolationError(f"Disallowed URL scheme: '{parsed.scheme}'.")
-        if parsed.username or parsed.password:
-            raise ScopeViolationError("Embedded URL credentials are prohibited.")
-        if not parsed.hostname:
-            raise ScopeViolationError(f"Malformed URL missing hostname: '{url}'.")
-        self.validate_host(parsed.hostname)
-
-    def validate_http_method(self, method: str) -> None:
-        """Enforce strictly read-only HTTP verbs (GET, HEAD, OPTIONS)."""
-        upper_method = (method or "GET").strip().upper()
-        if upper_method not in ALLOWED_HTTP_METHODS:
-            raise ScopeViolationError(
-                f"Mutating HTTP method '{upper_method}' blocked. Allowed: {sorted(ALLOWED_HTTP_METHODS)}"
+        if address.is_unspecified:
+            raise WildcardTargetError(
+                f"RoE rejection: '{address}' is a wildcard bind address, not a host. "
+                f"Use the concrete challenge IP from {config.CHALLENGE_CIDR}."
             )
+        if address.is_loopback:
+            raise LoopbackTargetError(
+                f"RoE rejection: '{address}' is loopback. {_LOCALHOST_HINT}"
+            )
+        if any(address in net for net in self.blocked_networks):
+            raise OutOfScopeTargetError(
+                f"RoE rejection: '{address}' is in a reserved/blocked range. "
+                f"Allowed: {_allowed_cidrs_text()}."
+            )
+
+        allowed = any(address in net for net in self.allowed_networks)
+        if address in self.management_network:
+            if allowed:
+                return str(address)  # the Target Range VM itself
+            raise ManagementTargetError(
+                f"RoE rejection: '{address}' is on the management LAN "
+                f"({config.MGMT_SUBNET}). That is the agent/hypervisor side "
+                f"({config.AGENT_VM_IP} self, {config.HOST_BRIDGE_IP} host). "
+                f"The only management address in scope is the Target Range VM "
+                f"{config.TARGET_VM_IP}; challenge containers live in "
+                f"{config.CHALLENGE_CIDR}."
+            )
+        if not allowed:
+            kind = "private" if address.is_private else "public/WAN"
+            raise OutOfScopeTargetError(
+                f"RoE rejection: '{address}' is a {kind} address outside the "
+                f"authorized scope. Allowed: {_allowed_cidrs_text()}. The lab is "
+                "air-gapped; do not reach for the internet."
+            )
+        return str(address)
+
+    def _validate_hostname(self, clean: str, original: str) -> str:
+        if clean in self.allowed_hostnames:
+            return clean
+        if not _FQDN_RE.match(clean):
+            raise ScopeViolationError(
+                f"RoE rejection: '{original}' is not a valid IP or hostname. "
+                + _target_hint(clean)
+            )
+        raise OutOfScopeTargetError(
+            f"RoE rejection: hostname '{clean}' cannot be proven in scope. Connect "
+            f"by the routed IP instead: {config.TARGET_VM_IP} (Target Range VM) or "
+            f"the challenge container inside {config.CHALLENGE_CIDR}."
+        )
+
+    def validate_host_port(self, value: str) -> tuple[str, Optional[int]]:
+        """Validate ``host``, ``host:port`` or a URL and return ``(host, port)``."""
+        text = str(value).strip()
+        if text.startswith(_URL_PREFIXES):
+            self.validate_url(text)
+            parsed = urlparse(text)
+            return normalize_host(parsed.hostname or ""), parsed.port
+
+        match = _HOST_PORT_RE.match(text)
+        if match and not _IPV4_RE.match(text):
+            host, port = match.group("host"), int(match.group("port"))
+        else:
+            host, port = text, None
+
+        self.validate_host(host)
+        if port is not None:
+            self.validate_port(port, host)
+        return normalize_host(host), port
+
+    def validate_port(self, port: int, host: str = "") -> int:
+        """Reject ports that belong to the agent's own control plane."""
+        if port in self.control_plane_ports:
+            raise ControlPlaneTargetError(
+                f"RoE rejection: port {port} on '{host}' is the agent control plane "
+                f"(kali-server-mcp :5000 / LLM tunnel :8888), not a challenge "
+                "service. Pick a port the challenge actually publishes."
+            )
+        return port
+
+    def validate_url(self, url: str) -> str:
+        """Validate scheme, credentials, host and port of a scan URL."""
+        parsed = urlparse(str(url).strip())
+        if parsed.scheme not in ("http", "https"):
+            raise ScopeViolationError(
+                f"RoE rejection: URL scheme '{parsed.scheme or '(none)'}' is not "
+                "allowed. Use http:// or https:// with an in-scope IP."
+            )
+        if parsed.username or parsed.password:
+            raise ScopeViolationError(
+                "RoE rejection: embedded URL credentials are prohibited."
+            )
+        if not parsed.hostname:
+            raise ScopeViolationError(f"RoE rejection: malformed URL missing host: {url!r}")
+        self.validate_host(parsed.hostname)
+        if parsed.port is not None:
+            self.validate_port(parsed.port, parsed.hostname)
+        return str(url).strip()
+
+    # -- HTTP ------------------------------------------------------------
+
+    def validate_http_method(self, method: str) -> str:
+        upper = (method or "GET").strip().upper()
+        if upper not in ALLOWED_HTTP_METHODS:
+            raise CommandViolationError(
+                f"RoE rejection: mutating HTTP method '{upper}' is blocked. "
+                f"Allowed methods: {sorted(ALLOWED_HTTP_METHODS)}. Use GET/HEAD for "
+                "reconnaissance; exploit delivery is out of scope for the proxy."
+            )
+        return upper
+
+    # -- commands --------------------------------------------------------
 
     def validate_command_args(self, args: Sequence[str]) -> List[str]:
-        """Enforce List[str] subprocess arguments with zero shell meta-characters."""
+        """Validate an argv list (``shell=False`` invariant) before execution."""
         if isinstance(args, str) or not isinstance(args, Sequence) or len(args) == 0:
-            raise ScopeViolationError(
-                "Commands must be passed as a non-empty List[str] (shell=False invariant)."
+            raise CommandViolationError(
+                "RoE rejection: commands must be a non-empty List[str] "
+                "(shell=False invariant), never a single shell string."
             )
 
-        binary = args[0].split("/")[-1]
-        if binary not in ALLOWED_BINARIES:
-            raise ScopeViolationError(f"Binary '{binary}' is not in read-only allowlist.")
-
-        validated: List[str] = []
-        target_found = False
-
-        for idx, token in enumerate(args):
+        tokens: List[str] = []
+        for token in args:
             if not isinstance(token, str):
-                raise ScopeViolationError("All command arguments must be strings.")
-            if FORBIDDEN_SHELL_CHARS.search(token):
-                raise ScopeViolationError(
-                    f"Shell injection meta-character detected in argument: '{token}'."
+                raise CommandViolationError("RoE rejection: all argv tokens must be strings.")
+            tokens.append(token)
+
+        binary = tokens[0].rsplit("/", 1)[-1].strip().lower()
+        if binary in DESTRUCTIVE_BINARIES:
+            raise DestructiveCommandError(
+                f"RoE rejection: '{binary}' mutates the agent host or network stack "
+                "and is never allowed. Use the MCP recon tools "
+                f"({', '.join(sorted(ALLOWED_BINARIES))}) instead."
+            )
+        if binary not in ALLOWED_BINARIES:
+            raise CommandViolationError(
+                f"RoE rejection: '{binary}' is not in the reconnaissance allowlist. "
+                f"Allowed: {', '.join(sorted(ALLOWED_BINARIES))}."
+            )
+
+        targets: List[str] = []
+        for idx, token in enumerate(tokens):
+            if FORBIDDEN_SHELL_CHARS.search(token) or SHELL_CHAIN_PATTERN.search(token):
+                raise CommandViolationError(
+                    f"RoE rejection: shell metacharacter in argument {token!r}. "
+                    "Pass argv tokens directly (no pipes, redirects or substitutions)."
                 )
-            if token in FORBIDDEN_CLI_FLAGS or token.startswith("--script="):
-                raise ScopeViolationError(
-                    f"Mutating or NSE script flag '{token}' is prohibited by RoE."
+            if token in FORBIDDEN_GENERIC_FLAGS or token.startswith("--script="):
+                raise DestructiveCommandError(
+                    f"RoE rejection: '{token}' enables script execution / file "
+                    "access and is disabled in this lab."
                 )
+            self._check_tool_flags(binary, tokens, idx)
 
-            # Check URLs or bare IP/FQDN target arguments
-            if idx > 0 and not token.startswith("-"):
-                if token.startswith(("http://", "https://")):
-                    self.validate_url(token)
-                    target_found = True
-                elif self._looks_like_target(token):
-                    self.validate_host(token)
-                    target_found = True
+            if idx == 0:
+                continue
+            target = self._target_from_token(token)
+            if target:
+                self.validate_host_port(target)
+                targets.append(target)
 
-            validated.append(token)
+        if not targets:
+            raise ScopeViolationError(
+                "RoE rejection: no in-scope target IP/URL found in the command. "
+                f"Targets must be in {_allowed_cidrs_text()}."
+            )
+        return tokens
 
-        if not target_found:
-            raise ScopeViolationError("No valid in-scope target IP, FQDN, or URL found in command.")
+    def _check_tool_flags(self, binary: str, tokens: Sequence[str], idx: int) -> None:
+        token = tokens[idx]
+        value = tokens[idx + 1] if idx + 1 < len(tokens) else None
 
-        return validated
+        if binary == "nmap":
+            if token in FORBIDDEN_NMAP_OUTPUT_FLAGS:
+                raise DestructiveCommandError(
+                    f"RoE rejection: '{token}' writes scan output to disk. Use "
+                    "'-oX -' so stdout can be parsed into the asset graph."
+                )
+            if token == "-oX" and value not in (None, "-"):
+                raise DestructiveCommandError(
+                    "RoE rejection: nmap must stream XML to stdout ('-oX -'); "
+                    f"writing to {value!r} is blocked."
+                )
+            if token in ("-T5", "T5", "--timing=5"):
+                raise FloodRateError(
+                    f"RoE rejection: '{token}' floods the shared lab network. Use "
+                    f"-T{config.MAX_TIMING_TEMPLATE} at most."
+                )
+            self._check_rate_flag(token, value)
+
+        if binary in {"ffuf", "feroxbuster", "gobuster", "dirb", "wpscan"}:
+            if token in {"-d", "--data", "--data-raw", "--data-binary", "-F", "--form"}:
+                raise DestructiveCommandError(
+                    f"RoE rejection: '{token}' sends a mutating request. Content "
+                    "discovery must stay read-only."
+                )
+            if token in ("-X", "--request") and value:
+                if value.strip().upper() not in ALLOWED_HTTP_METHODS:
+                    raise CommandViolationError(
+                        f"RoE rejection: HTTP method '{value}' is not read-only. "
+                        f"Allowed: {sorted(ALLOWED_HTTP_METHODS)}."
+                    )
+
+        if binary == "curl":
+            if token in FORBIDDEN_WRITE_FLAGS:
+                raise DestructiveCommandError(
+                    f"RoE rejection: curl flag '{token}' writes files or sends a "
+                    "request body. Read-only probes only (-I / -s / plain GET)."
+                )
+            if token in ("-X", "--request") and value:
+                self.validate_http_method(value)
+
+        if binary == "sqlmap" and token in {"--os-shell", "--os-pwn", "--os-cmd"}:
+            raise DestructiveCommandError(
+                f"RoE rejection: '{token}' grants OS command execution and is "
+                "outside the RoE. Extraction/read-only enumeration only."
+            )
 
     @staticmethod
-    def _looks_like_target(token: str) -> bool:
-        """Heuristic to distinguish host/IP positional arguments from port lists or paths."""
-        if "/" in token and not token.endswith(("/8", "/12", "/16", "/24", "/32")):
-            return False
+    def _check_rate_flag(token: str, value: Optional[str]) -> None:
+        for flag in ("--min-rate", "--max-rate"):
+            rate: Optional[int] = None
+            if token == flag and value is not None:
+                rate = int(value) if value.isdigit() else None
+            elif token.startswith(f"{flag}="):
+                raw = token.split("=", 1)[1]
+                rate = int(raw) if raw.isdigit() else None
+            if rate is not None and rate > config.MAX_PACKET_RATE:
+                raise FloodRateError(
+                    f"RoE rejection: {flag}={rate} exceeds the safe lab ceiling "
+                    f"({config.MAX_PACKET_RATE} pps). Keep scans bounded."
+                )
+
+    @staticmethod
+    def _target_from_token(token: str) -> Optional[str]:
+        """Return the token if it looks like a scan target rather than a flag/path."""
+        if not token or token.startswith("-"):
+            return None
+        if token.startswith(_URL_PREFIXES):
+            return token
+        if "/" in token:
+            return None  # wordlist path, CIDR suffix, URL path fragment
+        if token.lower().endswith(_LOCAL_FILE_SUFFIXES):
+            return None
+        if _IPV4_RE.match(token):
+            return token
+        if _HOST_PORT_RE.match(token) or _FQDN_RE.match(token):
+            return token
+        return None
+
+    def validate_command_string(self, raw_cmd: str) -> List[str]:
+        """Tokenize a raw CLI string coming from MCP and validate it."""
+        if not isinstance(raw_cmd, str) or not raw_cmd.strip():
+            raise CommandViolationError("RoE rejection: empty command string.")
+        if FORBIDDEN_SHELL_CHARS.search(raw_cmd):
+            raise CommandViolationError(
+                "RoE rejection: shell chaining/substitution characters are forbidden."
+            )
         try:
-            ipaddress.ip_address(token.split(":")[0])
-            return True
-        except ValueError:
-            return "." in token and not token.endswith((".txt", ".json", ".xml", ".list"))
+            tokens = shlex.split(raw_cmd)
+        except ValueError as exc:
+            raise CommandViolationError(f"RoE rejection: unparseable command ({exc}).") from exc
+        return self.validate_command_args(tokens)
+
+    # -- MCP tool calls --------------------------------------------------
+
+    def validate_tool_arguments(
+        self, tool_name: str, arguments: Optional[Mapping[str, Any]]
+    ) -> List[str]:
+        """Validate every target-bearing field of an MCP ``tools/call`` payload.
+
+        Returns the list of validated targets. Raises ``ScopeViolationError`` on
+        the first violation so the proxy can answer without forwarding upstream.
+        """
+        found: List[str] = []
+        if not arguments:
+            return found
+
+        for key, value in arguments.items():
+            lower_key = str(key).lower()
+            if isinstance(value, (dict, list)):
+                found.extend(self._walk_nested(value))
+                continue
+            if not isinstance(value, str) or not value.strip():
+                continue
+
+            if lower_key in {"command", "cmd", "shell", "raw_command"}:
+                self.validate_command_string(value)
+                found.append(value)
+            elif lower_key in {"url", "uri", "endpoint", "target_url"}:
+                self.validate_url(value)
+                found.append(value)
+            elif lower_key in {"host", "target", "ip", "hostname", "host_ip", "address"}:
+                host, _ = self.validate_host_port(value)
+                found.append(host)
+            else:
+                found.extend(self._scan_free_text(value))
+
+        return found
+
+    def _walk_nested(self, value: Any) -> List[str]:
+        found: List[str] = []
+        if isinstance(value, dict):
+            for item in value.values():
+                if isinstance(item, (dict, list)):
+                    found.extend(self._walk_nested(item))
+                elif isinstance(item, str):
+                    found.extend(self._scan_free_text(item))
+        else:
+            for item in value:
+                if isinstance(item, (dict, list)):
+                    found.extend(self._walk_nested(item))
+                elif isinstance(item, str):
+                    found.extend(self._scan_free_text(item))
+        return found
+
+    def _scan_free_text(self, text: str) -> List[str]:
+        """Validate URLs / bare hosts embedded in a free-form argument."""
+        found: List[str] = []
+        for url in _URL_IN_TEXT_RE.findall(text):
+            self.validate_url(url)
+            found.append(url)
+        if not found:
+            stripped = text.strip()
+            if _IPV4_RE.match(stripped) or (
+                _HOST_PORT_RE.match(stripped) and _IPV4_RE.match(_HOST_PORT_RE.match(stripped).group("host"))
+            ):
+                self.validate_host_port(stripped)
+                found.append(stripped)
+        return found
 
 
 DEFAULT_VALIDATOR = ScopeValidator()
+
+
+# ---------------------------------------------------------------------------
+# Decorator + convenience wrappers
+# ---------------------------------------------------------------------------
 
 
 def enforce_scope(
@@ -154,25 +688,20 @@ def enforce_scope(
     def decorator(func: Callable[..., Any]) -> Callable[..., Any]:
         @functools.wraps(func)
         def wrapper(*args: Any, **kwargs: Any) -> Any:
-            if "method" in kwargs and kwargs["method"] is not None:
+            if kwargs.get("method") is not None:
                 validator.validate_http_method(kwargs["method"])
-
-            if "url" in kwargs and kwargs["url"] is not None:
+            if kwargs.get("url") is not None:
                 validator.validate_url(kwargs["url"])
-
-            if "host" in kwargs and kwargs["host"] is not None:
+            if kwargs.get("host") is not None:
                 validator.validate_host(kwargs["host"])
-
-            if "target" in kwargs and kwargs["target"] is not None:
-                target_val = kwargs["target"]
-                if str(target_val).startswith(("http://", "https://")):
+            if kwargs.get("target") is not None:
+                target_val = str(kwargs["target"])
+                if target_val.startswith(_URL_PREFIXES):
                     validator.validate_url(target_val)
                 else:
                     validator.validate_host(target_val)
-
-            if "cmd" in kwargs and kwargs["cmd"] is not None:
+            if kwargs.get("cmd") is not None:
                 validator.validate_command_args(kwargs["cmd"])
-
             return func(*args, **kwargs)
 
         return wrapper
@@ -183,8 +712,32 @@ def enforce_scope(
 def validate_raw_shell_string(
     raw_cmd: str, validator: ScopeValidator = DEFAULT_VALIDATOR
 ) -> List[str]:
-    """Safely tokenize a raw CLI string (e.g., from MCP) and validate against RoE."""
-    if FORBIDDEN_SHELL_CHARS.search(raw_cmd):
-        raise ScopeViolationError("Shell chaining or substitution characters are forbidden.")
-    tokens = shlex.split(raw_cmd)
-    return validator.validate_command_args(tokens)
+    """Backwards-compatible wrapper around ``validate_command_string``."""
+    return validator.validate_command_string(raw_cmd)
+
+
+def validate_target(value: str, validator: ScopeValidator = DEFAULT_VALIDATOR) -> str:
+    """Validate a bare host/IP/URL and return the normalized host or URL."""
+    return validator.validate_url(value) if value.strip().startswith(_URL_PREFIXES) else validator.validate_host(value)
+
+
+__all__ = [
+    "ALLOWED_BINARIES",
+    "ALLOWED_HTTP_METHODS",
+    "DEFAULT_VALIDATOR",
+    "CommandViolationError",
+    "ControlPlaneTargetError",
+    "DestructiveCommandError",
+    "FloodRateError",
+    "LoopbackTargetError",
+    "ManagementTargetError",
+    "OutOfScopeTargetError",
+    "ScopeValidator",
+    "ScopeViolationError",
+    "WildcardTargetError",
+    "enforce_scope",
+    "is_localhost",
+    "normalize_host",
+    "validate_raw_shell_string",
+    "validate_target",
+]

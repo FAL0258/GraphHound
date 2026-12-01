@@ -1,6 +1,6 @@
 import json
 from agent.core.graph import AssetGraph
-from agent.tools.parsers import (
+from tools.parsers import (
     parse_ffuf_json,
     parse_gobuster_text,
     parse_http_response,
@@ -33,8 +33,8 @@ def test_parse_nmap_xml_seeds_ports_and_webapps():
     assert "host:172.20.0.10" in delta["hosts_scanned"]
     assert "port:172.20.0.10:22:tcp" in delta["open_ports"]
     assert "port:172.20.0.10:8080:tcp" in delta["open_ports"]
-    assert "webapp:http://172.20.0.10:8080" in delta["webapps_seeded"]
-    assert "webapp:http://portal.internal:8080" in delta["webapps_seeded"]
+    assert "service:http://172.20.0.10:8080" in delta["webapps_seeded"]
+    assert "service:http://portal.internal:8080" in delta["webapps_seeded"]
 
 
 def test_parse_nmap_text_fallback():
@@ -50,7 +50,7 @@ PORT     STATE SERVICE VERSION
     delta = parse_nmap_output(raw_txt, g)
     assert "port:172.20.0.25:80:tcp" in delta["open_ports"]
     assert "port:172.20.0.25:9000:tcp" in delta["open_ports"]
-    assert "webapp:http://172.20.0.25" in delta["webapps_seeded"]
+    assert "service:http://172.20.0.25" in delta["webapps_seeded"]
 
 
 def test_parse_ffuf_json_paths_and_vhosts():
@@ -63,7 +63,7 @@ def test_parse_ffuf_json_paths_and_vhosts():
     })
     delta = parse_ffuf_json(ffuf_payload, "http://172.20.0.10:8080", g)
     assert "endpoint:http://172.20.0.10:8080/.env" in delta["endpoints_added"]
-    assert "webapp:http://staging-api.internal:8080" in delta["vhosts_added"]
+    assert "service:http://staging-api.internal:8080" in delta["vhosts_added"]
 
 
 def test_parse_gobuster_and_http_leak_extraction():
@@ -80,5 +80,5 @@ def test_parse_gobuster_and_http_leak_extraction():
         graph=g,
         target_ip_hint="172.20.0.10",
     )
-    assert "webapp:http://git-admin.corp:8080" in http_delta["vhosts_discovered"]
+    assert "service:http://git-admin.corp:8080" in http_delta["vhosts_discovered"]
     assert len(http_delta["findings_added"]) == 2
