@@ -91,6 +91,7 @@ from agent.core import config  # noqa: E402
 from tools.parsers import (  # noqa: E402
     detect_flags,
     parse_curl_output,
+    parse_ffuf_text,
     parse_httpx_output,
     parse_nikto_output,
     parse_nuclei_output,
@@ -314,3 +315,56 @@ def test_parse_tool_output_requires_graph():
 
     with _pytest.raises(ValueError):
         parse_tool_output("nmap", stdout="")
+
+
+def test_parse_ffuf_plain_text_paths():
+    """ffuf -s without -of json prints bare matched paths (the XSS-series case)."""
+    g = AssetGraph()
+    result = parse_ffuf_text("v1\nv4\nv3\nv2\n", "http://192.168.87.20:34073/FUZZ", g)
+    assert result["parser"] == "ffuf_text"
+    assert result["total_hits"] == 4
+    assert "endpoint:http://192.168.87.20:34073/v1" in result["endpoints_added"]
+    assert "endpoint:http://192.168.87.20:34073/v4" in result["endpoints_added"]
+    assert g.graph.nodes["endpoint:http://192.168.87.20:34073/v1"].get("status_code") is None
+
+
+def test_parse_ffuf_text_verbose_shape_and_noise():
+    g = AssetGraph()
+    raw = (
+        "\x1b[32m:: Progress: [1000/1000]\x1b[0m\n"
+        ":: Method           : GET\n"
+        "/admin [Status: 403, Size: 199, Words: 12, Lines: 3]\n"
+        "/.env [Status: 200, Size: 142, Words: 3, Lines: 3]\n"
+        "/missing [Status: 404, Size: 0, Words: 0, Lines: 0]\n"
+    )
+    result = parse_ffuf_text(raw, "http://172.16.0.10:8080", g)
+    assert "endpoint:http://172.16.0.10:8080/admin" in result["endpoints_added"]
+    assert "endpoint:http://172.16.0.10:8080/.env" in result["endpoints_added"]
+    env = g.graph.nodes["endpoint:http://172.16.0.10:8080/.env"]
+    assert env["status_code"] == 200 and env["content_length"] == 142
+
+
+def test_dispatcher_auto_detects_ffuf_output_format():
+    g = AssetGraph()
+    text_run = parse_tool_output(
+        "ffuf",
+        command="ffuf -s -w list.txt -u http://192.168.87.20:34073/FUZZ",
+        stdout="v1\nv2\n",
+        exit_code=0,
+        graph=g,
+        target="http://192.168.87.20:34073",
+    )
+    assert text_run["parser"] == "ffuf_text"
+    assert text_run["ok"] is True
+    assert len(text_run["entities"]) == 2
+
+    json_run = parse_tool_output(
+        "ffuf",
+        command="ffuf -of json -w list.txt -u http://172.16.0.10:8080/FUZZ",
+        stdout=json.dumps({"results": [{"input": {"FUZZ": "admin"}, "status": 200, "url": "http://172.16.0.10:8080/admin"}]}),
+        exit_code=0,
+        graph=g,
+        target="http://172.16.0.10:8080",
+    )
+    assert json_run["parser"] == "ffuf_json"
+    assert "endpoint:http://172.16.0.10:8080/admin" in json_run["entities"]

@@ -261,6 +261,86 @@ _GOBUSTER_LINE_RE = re.compile(
 )
 
 
+_FFUF_TEXT_LINE_RE = re.compile(
+    r"^(?P<path>\S+?)(?:\s+\[Status: (?P<status>\d{3})(?:, Size: (?P<size>\d+))?[^\]]*\])?\s*$"
+)
+
+
+def _ffuf_base_url(base_webapp_url: str) -> str:
+    parsed = urlparse(base_webapp_url)
+    if not parsed.netloc:
+        return base_webapp_url.rstrip("/")
+    return f"{parsed.scheme or 'http'}://{parsed.netloc}"
+
+
+def parse_ffuf_text(raw_text: str, base_webapp_url: str, graph: AssetGraph) -> Dict[str, Any]:
+    """Parse plain ``ffuf -s`` output (bare paths, no ``-of json``).
+
+    ``ffuf -s`` prints one matched path per line (``v1``, ``/admin``) and, with
+    ``-v``, ``/path [Status: 200, Size: 12, Words: 1, Lines: 1]``. Both shapes
+    are mapped to Endpoint nodes under the scanned service.
+    """
+    base_url = _ffuf_base_url(base_webapp_url)
+    endpoints_added: List[str] = []
+    hits = 0
+
+    for raw_line in strip_ansi(raw_text or "").splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        # ffuf banner / progress / config noise
+        if line.startswith(("::", "[INFO]", "[WARN]", "[ERR]")):
+            continue
+        if "Progress:" in line or line.lower().startswith(("method ", "url ", "wordlist ")):
+            continue
+
+        status: Optional[int] = None
+        size: Optional[int] = None
+        match = _FFUF_TEXT_LINE_RE.match(line)
+        if match:
+            candidate = match.group("path")
+            if match.group("status"):
+                status = int(match.group("status"))
+            if match.group("size"):
+                size = int(match.group("size"))
+        else:
+            continue
+
+        # Accept "/admin", "admin", "http://host:port/admin"
+        if candidate.startswith(("http://", "https://")):
+            parsed = urlparse(candidate)
+            if f"{parsed.scheme}://{parsed.netloc}" != base_url:
+                continue
+            path = parsed.path or "/"
+        else:
+            path = candidate if candidate.startswith("/") else f"/{candidate}"
+
+        if path in ("/", "FUZZ"):
+            continue
+        if any(ch in path for ch in (" ", "\t")):
+            continue
+
+        try:
+            endpoint_id = graph.add_endpoint(
+                webapp_url=base_url,
+                path=path,
+                status_code=status,
+                content_length=size,
+                source_tool="ffuf",
+            )
+        except ScopeViolationError:
+            continue
+        endpoints_added.append(endpoint_id)
+        hits += 1
+
+    return {
+        "parser": "ffuf_text",
+        "endpoints_added": endpoints_added,
+        "vhosts_added": [],
+        "total_hits": hits,
+    }
+
+
 def parse_gobuster_text(raw_text: str, base_webapp_url: str, graph: AssetGraph) -> Dict[str, Any]:
     """Parse standard gobuster dir stdout into Endpoint nodes."""
     endpoints_added: List[str] = []
@@ -1004,8 +1084,41 @@ def parse_tool_output(
             base = _target_url(target, command)
             if not base:
                 raise ValueError("ffuf output needs the base URL (-u) to resolve paths")
-            payload = parse_ffuf_json(stdout or "", base, graph)
-            parser_name = "ffuf_json"
+            raw = (stdout or "").strip()
+            payload = {}
+            if raw.startswith("{"):
+                try:  # -of json: one document
+                    payload = parse_ffuf_json(raw, base, graph)
+                    parser_name = "ffuf_json"
+                except json.JSONDecodeError:
+                    # -json: one object per line, each with "results"
+                    jsonl_hits = 0
+                    for line in raw.splitlines():
+                        line = line.strip()
+                        if not line.startswith("{"):
+                            continue
+                        try:
+                            record = json.loads(line)
+                        except json.JSONDecodeError:
+                            continue
+                        results = record.get("results") if isinstance(record, dict) else None
+                        if isinstance(results, list) and results:
+                            parse_ffuf_json(
+                                json.dumps({"results": results}), base, graph
+                            )
+                            jsonl_hits += len(results)
+                    if jsonl_hits:
+                        payload = {"parser": "ffuf_json", "total_hits": jsonl_hits}
+                        parser_name = "ffuf_json"
+                    else:
+                        # truncated/dirty JSON: fall back to plain-text paths
+                        payload = parse_ffuf_text(raw, base, graph)
+                        parser_name = "ffuf_text"
+                        if not payload.get("total_hits"):
+                            raise
+            else:
+                payload = parse_ffuf_text(raw, base, graph)
+                parser_name = "ffuf_text"
         elif tool_key == "gobuster":
             base = _target_url(target, command)
             if not base:
