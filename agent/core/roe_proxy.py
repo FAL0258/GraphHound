@@ -520,17 +520,21 @@ def create_app(
         path = "/" + rest_path.lstrip("/")
         is_write = request.method in ("POST", "PUT", "PATCH")
         tool_name = _tool_from_rest_path(path, payload)
-        # /api/command is the generic shell tool: allow target-less commands
-        # (id, cat /flag) while keeping destructive-binary and loopback hygiene.
-        require_target = not path.rstrip("/").endswith("/api/command")
+        # /api/command is the generic shell executor (execute_command): denylist
+        # mode so pipes/interpreters work, while destructive binaries, loopback
+        # and control-plane targets stay blocked. Scanner endpoints keep argv
+        # validation with a mandatory in-scope target.
+        is_generic_command = path.rstrip("/").endswith("/api/command")
         dedupe = path.startswith(("/api/tools/", "/mcp/tools/"))
         target = _first_target(payload or {}) or tool_name
 
         if is_write and payload is not None:
+            command_value = payload.get("command") or payload.get("cmd")
             try:
-                DEFAULT_VALIDATOR.validate_tool_arguments(
-                    tool_name, payload, require_target=require_target
-                )
+                if is_generic_command and isinstance(command_value, str):
+                    DEFAULT_VALIDATOR.validate_shell_payload(command_value)
+                else:
+                    DEFAULT_VALIDATOR.validate_tool_arguments(tool_name, payload)
             except ScopeViolationError as exc:
                 message = str(exc)
                 if not message.lower().startswith("roe rejection"):

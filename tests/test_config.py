@@ -10,11 +10,13 @@ from agent.core import config
 def test_timeout_hierarchy_is_strictly_ordered():
     assert config.KALI_SUBPROCESS_TIMEOUT == 240
     assert config.ROE_PROXY_UPSTREAM_TIMEOUT == 270
+    assert config.KALI_MCP_CLIENT_TIMEOUT == 285
     assert config.HERMES_MCP_TIMEOUT == 300
     assert (
         config.KALI_SUBPROCESS_TIMEOUT
         < config.ROE_PROXY_UPSTREAM_TIMEOUT
-        < config.HERMES_MCP_TIMEOUT
+        < config.KALI_MCP_CLIENT_TIMEOUT
+        <= config.HERMES_MCP_TIMEOUT
     )
     # Import-time validation must pass for the shipped constants.
     config.validate_timeout_hierarchy()

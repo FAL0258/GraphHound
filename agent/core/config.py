@@ -96,8 +96,11 @@ UPSTREAM_SSE_PATH: Final[str] = os.environ.get("GRAPHOUND_UPSTREAM_SSE_PATH", "/
 # ---------------------------------------------------------------------------
 #: Timeout for the Kali subprocess executed by kali-server-mcp.
 KALI_SUBPROCESS_TIMEOUT: Final[int] = 240
-#: Timeout the RoE proxy allows for the upstream MCP call.
+#: Timeout the RoE proxy allows for the upstream REST/MCP call.
 ROE_PROXY_UPSTREAM_TIMEOUT: Final[int] = 270
+#: HTTP timeout inside ~/mcp-kali-server/client.py (FastMCP -> REST). Deploy with
+#: ``--timeout 285`` so it sits between the proxy and the Hermes MCP timeout.
+KALI_MCP_CLIENT_TIMEOUT: Final[int] = 285
 #: Timeout Hermes applies to the MCP server connection.
 HERMES_MCP_TIMEOUT: Final[int] = 300
 #: Short-lived helper calls (health checks, single HTTP probes).
@@ -106,12 +109,13 @@ HTTP_PROBE_TIMEOUT: Final[int] = 30
 TIMEOUT_HIERARCHY: Final[dict[str, int]] = {
     "kali_subprocess": KALI_SUBPROCESS_TIMEOUT,
     "roe_proxy_upstream": ROE_PROXY_UPSTREAM_TIMEOUT,
+    "kali_mcp_client": KALI_MCP_CLIENT_TIMEOUT,
     "hermes_mcp": HERMES_MCP_TIMEOUT,
 }
 
 
 def validate_timeout_hierarchy() -> None:
-    """Raise ``ValueError`` unless 240s < 270s < 300s holds.
+    """Raise ``ValueError`` unless 240s < 270s < 285s < 300s holds.
 
     Called at import time so a mis-edit can never silently invert the ordering
     (an inverted hierarchy makes upstream callers drop live scans).
@@ -119,12 +123,14 @@ def validate_timeout_hierarchy() -> None:
     if not (
         KALI_SUBPROCESS_TIMEOUT
         < ROE_PROXY_UPSTREAM_TIMEOUT
-        < HERMES_MCP_TIMEOUT
+        < KALI_MCP_CLIENT_TIMEOUT
+        <= HERMES_MCP_TIMEOUT
     ):
         raise ValueError(
             "Timeout hierarchy violated: expected "
             f"kali_subprocess ({KALI_SUBPROCESS_TIMEOUT}s) < "
             f"roe_proxy_upstream ({ROE_PROXY_UPSTREAM_TIMEOUT}s) < "
+            f"kali_mcp_client ({KALI_MCP_CLIENT_TIMEOUT}s) <= "
             f"hermes_mcp ({HERMES_MCP_TIMEOUT}s)"
         )
 

@@ -183,3 +183,27 @@ def test_upstream_unreachable_returns_502(tmp_path: Path):
     response = call(app, "POST", "/api/tools/nmap", {"target": "172.20.0.10"})
     assert response.status_code == 502
     assert "unreachable" in response.json()["error"]
+
+
+def test_shell_payload_allows_interpreters_and_pipes(tmp_path: Path):
+    upstream = FlaskUpstream(output="uid=0(root)")
+    app = make_app(tmp_path, upstream)
+    for command in ("bash -c 'id; whoami'", "python3 -c \"print(1)\"", "cat /etc/passwd | head -5"):
+        response = call(app, "POST", "/api/command", {"command": command})
+        assert response.status_code == 200, (command, response.text)
+    assert len(upstream.calls) == 3
+
+
+def test_shell_payload_blocks_loopback_and_floods(tmp_path: Path):
+    upstream = FlaskUpstream()
+    app = make_app(tmp_path, upstream)
+    for command in (
+        "curl -s http://127.0.0.1:8080/admin",
+        "nmap -T5 -sV 172.16.0.5",
+        "bash -c 'rm -rf /tmp/x'",
+        "iptables -F",
+    ):
+        response = call(app, "POST", "/api/command", {"command": command})
+        assert response.status_code == 403, command
+        assert response.json()["roe_violation"] is True
+    assert upstream.calls == []

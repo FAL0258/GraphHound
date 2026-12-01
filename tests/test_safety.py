@@ -246,6 +246,39 @@ def test_raw_string_with_chaining_rejected():
 # ---------------------------------------------------------------------------
 
 
+def test_shell_payload_mode_allows_interpreters():
+    from agent.core.safety import DEFAULT_VALIDATOR
+
+    for command in (
+        "bash -c 'id; whoami'",
+        "python3 -c \"import socket\"",
+        "cat /etc/passwd | head",
+        "curl -s http://172.16.0.5:8080/flag",
+    ):
+        assert DEFAULT_VALIDATOR.validate_shell_payload(command) == command
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "rm -rf /",
+        "bash -c 'iptables -F'",
+        "shutdown -h now",
+        "nmap -T5 172.16.0.5",
+        "nmap --min-rate 5000 172.16.0.5",
+        "curl http://127.0.0.1:8080/",
+        "ping localhost",
+        "curl http://192.168.87.10:5000/mcp",
+        "curl http://1.1.1.1/",
+    ],
+)
+def test_shell_payload_mode_blocks_dangerous_content(command):
+    from agent.core.safety import DEFAULT_VALIDATOR
+
+    with pytest.raises(ScopeViolationError):
+        DEFAULT_VALIDATOR.validate_shell_payload(command)
+
+
 def test_tool_arguments_valid_targets():
     from agent.core.safety import DEFAULT_VALIDATOR
 

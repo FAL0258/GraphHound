@@ -138,15 +138,12 @@ DESTRUCTIVE_BINARIES = frozenset(
         "hostnamectl",
         "timedatectl",
         "visudo",
-        "bash",
-        "sh",
-        "zsh",
-        "python",
-        "python3",
-        "perl",
-        "ruby",
     }
 )
+
+#: Interpreters allowed by the shell-payload (``/api/command``) policy only;
+#: argv/scanner mode still refuses them because they are not recon binaries.
+ALLOWED_INTERPRETERS = frozenset({"bash", "sh", "zsh", "dash", "python", "python3", "perl", "ruby", "php"})
 
 #: Read-only local utilities needed by exploit/pivot steps (still air-gapped).
 LOCAL_UTILITY_BINARIES = frozenset(
@@ -284,6 +281,18 @@ _IPV4_RE = re.compile(r"^\d{1,3}(?:\.\d{1,3}){3}$")
 _HOST_PORT_RE = re.compile(r"^(?P<host>[A-Za-z0-9._-]+):(?P<port>\d{1,5})$")
 _FQDN_RE = re.compile(r"^(?=[a-zA-Z0-9-.]{1,253}$)(?:[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)+[a-zA-Z]{2,63}$")
 _URL_IN_TEXT_RE = re.compile(r"\bhttps?://[^\s'\"<>]+", re.IGNORECASE)
+_IPV4_IN_TEXT_RE = re.compile(r"\b\d{1,3}(?:\.\d{1,3}){3}\b")
+
+#: Command position inside a shell payload: start, after ; & | && || $( or backtick.
+_COMMAND_POSITION_RE = re.compile(
+    r"(?:^|[;&|]{1,2}|\$\(|`|\n)\s*(?:sudo\s+)?([A-Za-z0-9_./-]+)"
+)
+_RM_FORCE_RE = re.compile(r"\brm\s+(?:-[A-Za-z]+\s+)*-[A-Za-z]*[rf]", re.IGNORECASE)
+_FLOOD_SCAN_RE = re.compile(
+    r"\bnmap\b[^\n;&|]*(?:-T5\b|--min-rate[=\s]\d{4,}|--max-rate[=\s]\d{4,})",
+    re.IGNORECASE,
+)
+_QUOTED_PAYLOAD_RE = re.compile(r"'([^']{1,2000})'|\"([^\"]{1,2000})\"")
 
 _LOCALHOST_HINT = (
     "This is the localhost self-scan trap: localhost/127.0.0.1 belongs to the "
@@ -675,6 +684,61 @@ class ScopeValidator:
             raise CommandViolationError(f"RoE rejection: unparseable command ({exc}).") from exc
         return self.validate_command_args(tokens, require_target=require_target)
 
+    def validate_shell_payload(self, raw_cmd: str, _depth: int = 0) -> str:
+        """Denylist-mode validation for a generic shell executor (``/api/command``).
+
+        Exploit steps need pipes, redirection and helper interpreters, so this
+        mode does *not* enforce the scanner allowlist. It still blocks:
+
+        * destructive binaries in command position (``rm``, ``iptables``, …),
+        * ``rm -rf`` anywhere in the payload,
+        * unbounded nmap scans (``-T5``, ``--min-rate`` ≥ 1000),
+        * loopback / management / WAN targets and control-plane ports.
+
+        Note: an interpreter (``python3 -c``, ``bash -c``) can still construct a
+        loopback connection dynamically. That residual risk is covered by the
+        air-gap and the per-run snapshot, not by this text scan.
+        """
+        text = str(raw_cmd or "")
+        if not text.strip():
+            raise CommandViolationError("RoE rejection: empty command.")
+
+        for match in _COMMAND_POSITION_RE.finditer(text):
+            binary = match.group(1).rsplit("/", 1)[-1].lower()
+            if binary in DESTRUCTIVE_BINARIES:
+                raise DestructiveCommandError(
+                    f"RoE rejection: '{binary}' mutates the agent host or network "
+                    "stack and is never allowed, even inside a shell payload."
+                )
+
+        if _RM_FORCE_RE.search(text):
+            raise DestructiveCommandError(
+                "RoE rejection: recursive/forced 'rm' is blocked by policy."
+            )
+        if _FLOOD_SCAN_RE.search(text):
+            raise FloodRateError(
+                "RoE rejection: unbounded nmap flags (-T5 / high --min-rate) are "
+                f"blocked; use -T{config.MAX_TIMING_TEMPLATE} and rate ≤ "
+                f"{config.MAX_PACKET_RATE} pps."
+            )
+
+        for url in _URL_IN_TEXT_RE.findall(text):
+            self.validate_url(url)
+        if re.search(r"\blocalhost\b", text, re.IGNORECASE):
+            self.validate_host("localhost")
+        for ip in _IPV4_IN_TEXT_RE.findall(text):
+            self.validate_host(ip)
+
+        # Recursively inspect quoted payloads so ``bash -c 'iptables -F'`` and
+        # ``sh -c "rm -rf /"`` cannot smuggle a destructive command past the
+        # command-position check.
+        if _depth < 3:
+            for quote_match in _QUOTED_PAYLOAD_RE.finditer(text):
+                inner = next((group for group in quote_match.groups() if group), "")
+                if inner.strip():
+                    self.validate_shell_payload(inner, _depth + 1)
+        return text
+
     # -- MCP tool calls --------------------------------------------------
 
     def validate_tool_arguments(
@@ -798,6 +862,7 @@ def validate_target(value: str, validator: ScopeValidator = DEFAULT_VALIDATOR) -
 __all__ = [
     "ALLOWED_BINARIES",
     "ALLOWED_HTTP_METHODS",
+    "ALLOWED_INTERPRETERS",
     "DEFAULT_VALIDATOR",
     "CommandViolationError",
     "ControlPlaneTargetError",
@@ -813,5 +878,6 @@ __all__ = [
     "is_localhost",
     "normalize_host",
     "validate_raw_shell_string",
+    "validate_shell_payload",
     "validate_target",
 ]

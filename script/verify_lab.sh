@@ -113,6 +113,16 @@ if [[ -f "${HERMES_CFG}" ]]; then
   else
     bad "kali-mcp timeout=${KALI_TIMEOUT:-unset}s is below the 270s proxy wait - raise it to 300"
   fi
+  if grep -q -- '--timeout' "${HERMES_CFG}"; then
+    ok "client.py timeout pinned via --timeout (expect 285)"
+  elif [[ -f "${HOME}/mcp-kali-server/client.py" ]]; then
+    CLIENT_TO="$(grep -oE 'DEFAULT_REQUEST_TIMEOUT = [0-9]+' "${HOME}/mcp-kali-server/client.py" | grep -oE '[0-9]+' | head -1)"
+    if [[ -n "${CLIENT_TO}" && "${CLIENT_TO}" -gt 270 ]]; then
+      ok "client.py HTTP timeout=${CLIENT_TO}s (> proxy 270s)"
+    else
+      bad "client.py HTTP timeout=${CLIENT_TO:-unset}s must exceed the proxy's 270s wait"
+    fi
+  fi
 else
   info "${HERMES_CFG} not found"
 fi

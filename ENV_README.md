@@ -153,8 +153,9 @@ SSH into the **Agent VM** (`ssh kali@192.168.87.10`) using `tmux` or separate ta
    # kali-server-mcp API. Point the stdio MCP client at it (~/.hermes/config.yaml):
    #   kali-mcp:
    #     command: "/home/kali/GraphHound/.venv/bin/python"
-   #     args: ["/home/kali/mcp-kali-server/client.py", "--server", "http://127.0.0.1:5001"]
-   #     timeout: 300   # > proxy 270s upstream wait
+   #     args: ["/home/kali/mcp-kali-server/client.py", "--server", "http://127.0.0.1:5001",
+   #            "--timeout", "285"]   # client.py HTTP < Hermes 300s
+   #     timeout: 300                    # > proxy 270s upstream wait
    # Transport overrides: GRAPHOUND_UPSTREAM_MODE=auto|streamable|sse
    #                      GRAPHOUND_UPSTREAM_SSE_PATH=/sse
    ```

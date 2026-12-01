@@ -58,7 +58,7 @@ destructive host/network binary (`iptables`, `nmcli`, `ip route`, `rm -rf`).
 
 ## 5. Timeouts (never override)
 
-`240s` Kali subprocess < `270s` proxy upstream < `300s` Hermes MCP.
+`240s` Kali subprocess < `270s` proxy upstream < `285s` client.py HTTP <= `300s` Hermes MCP.
 
 A scan that needs longer must be split into narrower scans (per port range or
 per directory set) instead of raising a timeout.

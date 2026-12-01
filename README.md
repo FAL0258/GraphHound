@@ -50,7 +50,8 @@ The core engineering objectives are:
 ## Key Architectural Constraints to Respect During Implementation
 1. **The `localhost` Target URL Trap:** When HunXiang runs with `--public-accessible-host localhost`, `start_challenge` returns URLs like `http://localhost:<port>`. If `kali-agent` scans `localhost`, it scans its own loopback (`127.0.0.1`) instead of `hunxiang-lab`. Targets ingested by `graph.py` and permitted by `roe_proxy.py` must resolve strictly to routed `172.16.0.0/12` container IPs or the Target VM's range IP (with matching published ports allowed if used)—never `127.0.0.1` or `localhost`.
 2. **Timeout Hierarchy:** Keep timeouts strictly ordered so upstream callers do not drop connections mid-scan:
-   $$\text{Kali Subprocess Timeout } (240\text{s}) < \text{RoE Proxy Upstream Timeout } (270\text{s}) < \text{Hermes MCP Timeout } (300\text{s})$$
+   $$\text{Kali Subprocess } (240\text{s}) < \text{RoE Proxy Upstream } (270\text{s}) < \text{client.py HTTP } (285\text{s}) \le \text{Hermes MCP } (300\text{s})$$
+   `agent/core/config.py` asserts this ordering at import time (`validate_timeout_hierarchy()`).
 3. **MCP Transport Parity:** `roe_proxy.py` (`:5001`) must speak the exact MCP HTTP transport expected by `hermes` (`Streamable HTTP` on `/mcp` or `SSE`) and cleanly proxy JSON-RPC `initialize`, `tools/list`, and `tools/call` methods to `kali-server-mcp` (`127.0.0.1:5000`). The proxy keeps `/mcp` Streamable HTTP towards Hermes and auto-negotiates the upstream side: `POST /mcp` first, then a legacy MCP-SSE fallback (`GET /sse` → `endpoint` announcement → `POST <endpoint>`), so a Flask `kali-server-mcp` build works without changing Hermes' config.
 
 ---
@@ -133,8 +134,8 @@ REST hop instead:
 mcp_servers:
   kali-mcp:
     command: "/home/kali/GraphHound/.venv/bin/python"
-    args: ["/home/kali/mcp-kali-server/client.py", "--server", "http://127.0.0.1:5001"]
-    timeout: 300   # must exceed the proxy's 270s upstream wait
+    args: ["/home/kali/mcp-kali-server/client.py", "--server", "http://127.0.0.1:5001", "--timeout", "285"]
+    timeout: 300   # Hermes side: must exceed the proxy's 270s upstream wait
 ```
 
 `roe_proxy.py` therefore does two jobs: an MCP-SSE / Streamable-HTTP endpoint on `/mcp`
