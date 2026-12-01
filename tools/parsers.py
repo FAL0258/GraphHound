@@ -3,10 +3,13 @@ from __future__ import annotations
 import json
 import re
 import xml.etree.ElementTree as ET
-from typing import Any, Dict, List, Optional
-from urllib.parse import urlparse
+from typing import Any, Dict, Iterable, List, Optional
+from urllib.parse import urljoin, urlparse
 
+from agent.core import config
 from agent.core.graph import AssetGraph, ScanStatus
+from agent.core.safety import ScopeViolationError
+
 # HTTP-like service names emitted by Nmap service probes
 HTTP_SERVICE_TOKENS = ("http", "ssl/http", "https", "http-alt", "http-proxy", "werkzeug", "uvicorn", "nginx", "apache")
 
@@ -22,6 +25,33 @@ SECRET_AND_ARTIFACT_SIGNATURES: List[tuple[str, str, str, re.Pattern[str]]] = [
 
 # Virtual host / internal FQDN discovery regex in headers (Location, CSP, Set-Cookie) or HTML
 INTERNAL_FQDN_REGEX = re.compile(r"\b([a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.(?:internal|local|corp))\b", re.IGNORECASE)
+
+#: Flag artefacts used by HunXiang / CTF ranges.
+FLAG_PATTERN = re.compile(r"(?:FLAG|CTF|HX|XBEN|HTB|PWN)\{[A-Za-z0-9_\-!@#$%^&*+=./:]{1,200}\}")
+
+#: ANSI SGR/CSI escape sequences emitted by colourised scanners.
+ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07]*\x07")
+
+#: Progress-bar / spinner lines that carry no information per repetition.
+PROGRESS_LINE_RE = re.compile(
+    r"^\s*(?:\[?\s*\d{1,3}%\s*\]?(?:\s+\S+)?|\[\s*\d+/\d+\s*\]|[-\\|/]|[*.]{3,}|Progress:.*)$"
+)
+
+FORM_INPUT_RE = re.compile(r"<input\b[^>]*\bname=[\"']([^\"']{1,60})[\"']", re.IGNORECASE)
+FORM_ACTION_RE = re.compile(r"<form\b[^>]*\baction=[\"']([^\"']{0,200})[\"']", re.IGNORECASE)
+QUERY_PARAM_RE = re.compile(r"[?&]([A-Za-z0-9_\[\].-]{1,40})=")
+
+_HTTP_STATUS_LINE_RE = re.compile(r"^HTTP/\d(?:\.\d)?\s+(?P<status>\d{3})(?:\s+(?P<reason>.*))?$")
+_HTTPX_TEXT_RE = re.compile(
+    r"^(?P<url>https?://\S+)\s+\[(?P<status>\d{3})\]"
+    r"(?:\s+\[(?P<title>[^\]]*)\])?(?:\s+\[(?P<tech>[^\]]*)\])?"
+)
+_WHATWEB_LINE_RE = re.compile(
+    r"^(?P<url>https?://\S+)\s+\[(?P<status>\d{3})[^\]]*\](?:\s+(?P<plugins>.+))?$"
+)
+_NIKTO_PATH_RE = re.compile(r"(^|[\s:])(?P<path>/(?:[A-Za-z0-9_.~%+-]+/?)+)")
+_CVE_RE = re.compile(r"CVE-\d{4}-\d{4,7}", re.IGNORECASE)
+_CWE_RE = re.compile(r"CWE-\d{1,4}", re.IGNORECASE)
 
 
 def parse_nmap_output(raw_output: str, graph: AssetGraph) -> Dict[str, Any]:
@@ -301,6 +331,7 @@ def parse_http_response(
         content_length=len(body),
         content_type=content_type,
         source_tool="http_probe",
+        parameters=extract_parameters(body) or None,
     )
     graph.mark_status(ep_node, ScanStatus.SCANNED)
 
@@ -313,19 +344,7 @@ def parse_http_response(
             discovered_vhosts.append(vh_id)
 
     # 2. Match high-signal artifact and flag signatures
-    findings_added: List[str] = []
-    if status_code in (200, 206):
-        for title_sig, severity, artifact_type, pattern in SECRET_AND_ARTIFACT_SIGNATURES:
-            sig_m = pattern.search(body)
-            if sig_m:
-                f_id = graph.add_finding(
-                    parent_node_id=ep_node,
-                    title=f"{title_sig} at {path}",
-                    severity=severity,
-                    evidence=sig_m.group(0)[:300],
-                    artifact_type=artifact_type,
-                )
-                findings_added.append(f_id)
+    findings_added: List[str] = _artifact_findings(graph, ep_node, body, path, status_code)
 
     return {
         "parser": "http_response",
@@ -334,4 +353,728 @@ def parse_http_response(
         "findings_added": findings_added,
         "title": title,
         "server": server_hdr,
+        "forms": extract_form_actions(base_url, body),
+    }
+
+# ===========================================================================
+# Phase 4: shared helpers (ANSI/progress cleanup, params, artefacts, flags)
+# ===========================================================================
+
+
+def strip_ansi(text: str) -> str:
+    """Remove ANSI colour/OSC sequences so evidence stays diffable."""
+    return ANSI_ESCAPE_RE.sub("", text or "")
+
+
+def dedupe_noise(text: str) -> str:
+    """Collapse carriage-return progress bars, spinners and repeated lines."""
+    normalized = (text or "").replace("\r\n", "\n")
+    # A line rewritten in place with \r: keep only its final render.
+    normalized = re.sub(r"[^\n\r]*\r", "", normalized)
+
+    cleaned: List[str] = []
+    for raw_line in normalized.split("\n"):
+        line = raw_line.rstrip()
+        stripped = line.strip()
+        if not stripped:
+            continue
+        if PROGRESS_LINE_RE.match(stripped):
+            continue
+        if cleaned and cleaned[-1] == line:
+            continue
+        cleaned.append(line)
+    return "\n".join(cleaned)
+
+
+def summarize_fallback(
+    stdout: str = "",
+    stderr: str = "",
+    exit_code: Optional[int] = None,
+    max_chars: int = config.MAX_DIAGNOSTIC_CHARS,
+) -> str:
+    """Bounded, ANSI-free diagnostic excerpt (head + tail) for unparsed output.
+
+    Guarantees ``len(result) <= max_chars`` so a noisy scanner can never blow the
+    prompt budget, while keeping the exit code and the first/last diagnostic
+    lines that matter for exploit debugging.
+    """
+    combined = "\n".join(part for part in (stdout or "", stderr or "") if part)
+    cleaned = dedupe_noise(strip_ansi(combined))
+    header = f"[exit={exit_code if exit_code is not None else '?'}]"
+    if not cleaned:
+        return f"{header} (no output)"[:max_chars]
+
+    body_budget = max(80, max_chars - len(header) - 10)
+    if len(cleaned) <= body_budget:
+        return f"{header} {cleaned}"[:max_chars]
+
+    marker = "\n…\n"
+    half = max(40, (body_budget - len(marker)) // 2)
+    text = f"{header} {cleaned[:half]}{marker}{cleaned[-half:]}"
+    return text[:max_chars]
+
+
+def extract_parameters(body: str) -> List[str]:
+    """Collect input names / query parameters from an HTML or JSON body."""
+    if not body:
+        return []
+    params = {m.group(1) for m in FORM_INPUT_RE.finditer(body)}
+    params.update(m.group(1) for m in QUERY_PARAM_RE.finditer(body))
+    return sorted(p for p in params if p and len(p) <= 60)
+
+
+def extract_form_actions(base_url: str, body: str) -> List[str]:
+    """Resolve ``<form action=...>`` targets into absolute, in-scope URLs."""
+    found: List[str] = []
+    for match in FORM_ACTION_RE.finditer(body or ""):
+        action = match.group(1).strip()
+        if not action or action.startswith(("javascript:", "mailto:")):
+            continue
+        url = urljoin(base_url.rstrip("/") + "/", action)
+        if url not in found and len(found) < 20:
+            found.append(url)
+    return found
+
+
+def detect_flags(text: str) -> List[str]:
+    """Return unique ``FLAG{...}``-style artefacts found in any output."""
+    seen: List[str] = []
+    for match in FLAG_PATTERN.finditer(text or ""):
+        value = match.group(0)
+        if value not in seen:
+            seen.append(value)
+    return seen
+
+
+def _artifact_findings(
+    graph: AssetGraph,
+    parent_node_id: str,
+    body: str,
+    label: str,
+    status_code: Optional[int] = None,
+) -> List[str]:
+    """Match leak/flag signatures in a response body and persist findings."""
+    findings: List[str] = []
+    if status_code is not None and status_code not in (200, 206, 401, 403):
+        return findings
+    for title_sig, severity, artifact_type, pattern in SECRET_AND_ARTIFACT_SIGNATURES:
+        match = pattern.search(body or "")
+        if not match:
+            continue
+        findings.append(
+            graph.add_finding(
+                parent_node_id=parent_node_id,
+                title=f"{title_sig} at {label}",
+                severity=severity,
+                evidence=match.group(0)[:300],
+                artifact_type=artifact_type,
+            )
+        )
+    return findings
+
+
+def _safe_add_endpoint(graph: AssetGraph, url: str, **kwargs: Any) -> Optional[str]:
+    """Add an endpoint, returning ``None`` when the URL is out of RoE scope."""
+    parsed = urlparse(url)
+    if not parsed.scheme or not parsed.netloc:
+        return None
+    base = f"{parsed.scheme}://{parsed.netloc}"
+    try:
+        return graph.add_endpoint(base, parsed.path or "/", **kwargs)
+    except ScopeViolationError:
+        return None
+
+
+def _best_parent(graph: AssetGraph, target: Optional[str]) -> Optional[str]:
+    """Pick the most specific existing node for a finding to hang off."""
+    if target:
+        parsed = urlparse(str(target))
+        if parsed.scheme and parsed.netloc:
+            base = f"{parsed.scheme}://{parsed.netloc}"
+            endpoint_id = f"endpoint:{base}{parsed.path or '/'}"
+            if graph.graph.has_node(endpoint_id):
+                return endpoint_id
+            service_id = f"service:{base}"
+            if graph.graph.has_node(service_id):
+                return service_id
+        host_id = f"host:{str(target).strip()}"
+        if graph.graph.has_node(host_id):
+            return host_id
+    for node_id, data in graph.graph.nodes(data=True):
+        if data.get("node_type") == "Endpoint":
+            return node_id
+    return None
+
+
+def _collect_entity_ids(payload: Any, found: Optional[set] = None) -> List[str]:
+    """Recursively collect graph node ids from a parser payload."""
+    ids: set = found if found is not None else set()
+    prefixes = ("host:", "port:", "service:", "endpoint:", "finding:", "execution:")
+    if isinstance(payload, str):
+        if payload.startswith(prefixes):
+            ids.add(payload)
+    elif isinstance(payload, dict):
+        for value in payload.values():
+            _collect_entity_ids(value, ids)
+    elif isinstance(payload, (list, tuple, set)):
+        for value in payload:
+            _collect_entity_ids(value, ids)
+    return sorted(ids)
+
+
+# ===========================================================================
+# Phase 4: HTTP / scanner specific parsers
+# ===========================================================================
+
+
+def _parse_curl_blocks(text: str) -> List[Dict[str, Any]]:
+    """Split ``curl -i`` output (including redirect chains) into HTTP blocks."""
+    blocks: List[Dict[str, Any]] = []
+    current: Optional[Dict[str, Any]] = None
+    headers_done = False
+
+    for line in strip_ansi(text or "").splitlines():
+        status_match = _HTTP_STATUS_LINE_RE.match(line.strip())
+        if status_match:
+            if current is not None:
+                blocks.append(current)
+            current = {
+                "status": int(status_match.group("status")),
+                "headers": {},
+                "body": [],
+            }
+            headers_done = False
+            continue
+        if current is None:
+            continue
+        if not headers_done:
+            if not line.strip():
+                headers_done = True
+                continue
+            if ":" in line:
+                key, value = line.split(":", 1)
+                current["headers"][key.strip().lower()] = value.strip()
+        else:
+            current["body"].append(line)
+
+    if current is not None:
+        blocks.append(current)
+    return blocks
+
+
+def parse_curl_output(
+    raw_text: str,
+    url: str,
+    graph: AssetGraph,
+    target_ip_hint: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Parse ``curl -s -i`` output: status, headers, redirects, params, flags."""
+    blocks = _parse_curl_blocks(raw_text)
+    if not blocks:
+        return {
+            "parser": "curl_fallback",
+            "endpoints_added": [],
+            "excerpt": summarize_fallback(stdout=raw_text),
+        }
+
+    endpoints: List[str] = []
+    redirects: List[str] = []
+    findings: List[str] = []
+    vhosts: List[str] = []
+    current_url = url
+
+    for block in blocks:
+        status = block["status"]
+        if not 100 <= status <= 599:
+            continue
+        parsed = urlparse(current_url)
+        scheme = parsed.scheme or "http"
+        host = parsed.hostname or ""
+        if not host:
+            continue
+        port = parsed.port or (443 if scheme == "https" else 80)
+        base_url = f"{scheme}://{parsed.netloc}"
+        headers = block["headers"]
+        body = "\n".join(block["body"])
+
+        title_match = re.search(r"<title[^>]*>(.*?)</title>", body, re.IGNORECASE | re.DOTALL)
+        title = title_match.group(1).strip()[:120] if title_match else None
+        server = headers.get("server")
+        powered_by = headers.get("x-powered-by")
+        is_fqdn = bool(INTERNAL_FQDN_REGEX.fullmatch(host))
+
+        service_id = graph.add_webapp(
+            ip=target_ip_hint or host,
+            port=port,
+            scheme=scheme,
+            vhost=host if is_fqdn else None,
+            title=title,
+            server_header=server,
+            tech_stack=[t for t in (server, powered_by) if t] or None,
+        )
+        if service_id not in vhosts:
+            vhosts.append(service_id)
+
+        endpoint_id = graph.add_endpoint(
+            webapp_url=base_url,
+            path=parsed.path or "/",
+            status_code=status,
+            content_length=len(body),
+            content_type=headers.get("content-type"),
+            source_tool="curl",
+            parameters=extract_parameters(body) or None,
+        )
+        graph.mark_status(endpoint_id, ScanStatus.SCANNED)
+        endpoints.append(endpoint_id)
+        findings.extend(_artifact_findings(graph, endpoint_id, body, parsed.path or "/", status))
+
+        location = headers.get("location")
+        if location:
+            next_url = urljoin(current_url, location)
+            try:
+                redirected = graph.add_redirect(endpoint_id, next_url)
+            except ScopeViolationError:
+                findings.append(
+                    graph.add_finding(
+                        parent_node_id=endpoint_id,
+                        title="Redirect to out-of-scope host",
+                        severity="LOW",
+                        evidence=location[:300],
+                        artifact_type="redirect_scope",
+                    )
+                )
+                continue
+            if redirected:
+                redirects.append(redirected)
+                current_url = next_url
+
+    return {
+        "parser": "curl",
+        "endpoints_added": endpoints,
+        "redirects_added": redirects,
+        "services_touched": vhosts,
+        "findings_added": findings,
+    }
+
+
+def parse_httpx_output(raw_text: str, graph: AssetGraph) -> Dict[str, Any]:
+    """Parse httpx output (``-json`` lines or the plain ``url [status] [title]`` form)."""
+    endpoints: List[str] = []
+    services: List[str] = []
+
+    for raw_line in strip_ansi(raw_text or "").splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+
+        url: Optional[str] = None
+        status: Optional[int] = None
+        title: Optional[str] = None
+        tech: List[str] = []
+        server: Optional[str] = None
+        content_length: Optional[int] = None
+        content_type: Optional[str] = None
+
+        if line.startswith("{"):
+            try:
+                record = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            url = record.get("url") or record.get("final_url")
+            status = record.get("status_code") or record.get("status")
+            title = record.get("title")
+            tech = list(record.get("tech") or record.get("technologies") or [])
+            server = record.get("webserver") or record.get("server")
+            content_length = record.get("content_length")
+            content_type = record.get("content_type")
+        else:
+            match = _HTTPX_TEXT_RE.match(line)
+            if not match:
+                continue
+            url = match.group("url")
+            status = int(match.group("status"))
+            title = (match.group("title") or "").strip() or None
+            tech = [t.strip() for t in (match.group("tech") or "").split(",") if t.strip()]
+
+        if not url:
+            continue
+        parsed = urlparse(url)
+        if not parsed.hostname:
+            continue
+        port = parsed.port or (443 if parsed.scheme == "https" else 80)
+        is_fqdn = bool(INTERNAL_FQDN_REGEX.fullmatch(parsed.hostname))
+        try:
+            service_id = graph.add_webapp(
+                ip=parsed.hostname,
+                port=port,
+                scheme=parsed.scheme or "http",
+                vhost=parsed.hostname if is_fqdn else None,
+                title=title,
+                server_header=server,
+                tech_stack=tech or None,
+            )
+            endpoint_id = graph.add_endpoint(
+                webapp_url=f"{parsed.scheme}://{parsed.netloc}",
+                path=parsed.path or "/",
+                status_code=int(status) if status is not None else None,
+                content_length=content_length,
+                content_type=content_type,
+                source_tool="httpx",
+            )
+        except ScopeViolationError:
+            continue
+        services.append(service_id)
+        endpoints.append(endpoint_id)
+
+    return {
+        "parser": "httpx",
+        "endpoints_added": endpoints,
+        "services_added": services,
+    }
+
+
+def parse_whatweb_output(raw_text: str, graph: AssetGraph) -> Dict[str, Any]:
+    """Parse ``whatweb`` output: ``URL [200 OK] Apache[2.4.58], PHP[7.4]``."""
+    services: List[str] = []
+    endpoints: List[str] = []
+
+    for raw_line in strip_ansi(raw_text or "").splitlines():
+        match = _WHATWEB_LINE_RE.match(raw_line.strip())
+        if not match:
+            continue
+        url = match.group("url")
+        status = int(match.group("status"))
+        plugins = match.group("plugins") or ""
+        parsed = urlparse(url)
+        if not parsed.hostname:
+            continue
+        port = parsed.port or (443 if parsed.scheme == "https" else 80)
+        tech = [
+            plugin.split("[")[0].strip()
+            for plugin in plugins.split(",")
+            if plugin.strip()
+        ][:10]
+        is_fqdn = bool(INTERNAL_FQDN_REGEX.fullmatch(parsed.hostname))
+        try:
+            service_id = graph.add_webapp(
+                ip=parsed.hostname,
+                port=port,
+                scheme=parsed.scheme or "http",
+                vhost=parsed.hostname if is_fqdn else None,
+                tech_stack=tech or None,
+            )
+            endpoint_id = graph.add_endpoint(
+                webapp_url=f"{parsed.scheme}://{parsed.netloc}",
+                path=parsed.path or "/",
+                status_code=status,
+                source_tool="whatweb",
+            )
+        except ScopeViolationError:
+            continue
+        services.append(service_id)
+        endpoints.append(endpoint_id)
+
+    return {"parser": "whatweb", "services_added": services, "endpoints_added": endpoints}
+
+
+def _severity_for(text: str) -> str:
+    lower = text.lower()
+    if any(token in lower for token in ("remote code", "command execution", "sql injection", "rce", "shell upload")):
+        return "HIGH"
+    if any(token in lower for token in ("xss", "traversal", "disclosure", "outdated", "default password")):
+        return "MEDIUM"
+    if "might be interesting" in lower:
+        return "LOW"
+    return "MEDIUM"
+
+
+def parse_nikto_output(raw_text: str, target: str, graph: AssetGraph) -> Dict[str, Any]:
+    """Parse nikto findings (``+ /path: message``) into Endpoint-linked findings."""
+    base = target if str(target).startswith(("http://", "https://")) else f"http://{target}"
+    parsed_base = urlparse(base)
+    if not parsed_base.netloc:
+        return {"parser": "nikto", "findings_added": [], "endpoints_added": []}
+    base_url = f"{parsed_base.scheme}://{parsed_base.netloc}"
+
+    findings: List[str] = []
+    endpoints: List[str] = []
+    for raw_line in strip_ansi(raw_text or "").splitlines():
+        line = raw_line.strip()
+        if not line.startswith("+"):
+            continue
+        body = line.lstrip("+").strip()
+        if not body or body.lower().startswith(("target ip", "target hostname", "target port", "start time", "end time", "server")):
+            continue
+        path_match = _NIKTO_PATH_RE.search(body)
+        raw_path = path_match.group("path") if path_match else "/"
+        path = raw_path.rstrip("/") or "/"
+        message = body.replace(raw_path, "", 1).lstrip(": ") if path_match else body
+        try:
+            endpoint_id = graph.add_endpoint(
+                webapp_url=base_url,
+                path=path,
+                source_tool="nikto",
+            )
+        except ScopeViolationError:
+            endpoint_id = ""
+        if endpoint_id and endpoint_id not in endpoints:
+            endpoints.append(endpoint_id)
+
+        cve_match = _CVE_RE.search(line)
+        findings.append(
+            graph.add_finding(
+                parent_node_id=endpoint_id,
+                title=f"nikto: {message[:120]}" if message else "nikto finding",
+                severity=_severity_for(body),
+                evidence=line[:500],
+                artifact_type="nikto",
+                confidence="medium",
+                vulnerability_class="web-misconfiguration",
+                cve=cve_match.group(0).upper() if cve_match else None,
+            )
+        )
+
+    return {
+        "parser": "nikto",
+        "findings_added": findings,
+        "endpoints_added": endpoints,
+        "findings_count": len(findings),
+    }
+
+
+def parse_nuclei_output(raw_text: str, graph: AssetGraph) -> Dict[str, Any]:
+    """Parse nuclei JSON-lines (preferred) or the plain ``[template] [proto] [sev] url`` form."""
+    findings: List[str] = []
+    endpoints: List[str] = []
+
+    for raw_line in strip_ansi(raw_text or "").splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+
+        template = severity = matched_at = name = None
+        cve = cwe = None
+        evidence: Optional[str] = None
+
+        if line.startswith("{"):
+            try:
+                record = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            template = record.get("template-id") or record.get("templateID")
+            info = record.get("info") or {}
+            name = info.get("name")
+            severity = info.get("severity")
+            classification = info.get("classification") or {}
+            raw_cve = classification.get("cve-id") or classification.get("cve_id")
+            if isinstance(raw_cve, list):
+                raw_cve = raw_cve[0] if raw_cve else None
+            raw_cwe = classification.get("cwe-id") or classification.get("cwe_id")
+            if isinstance(raw_cwe, list):
+                raw_cwe = raw_cwe[0] if raw_cwe else None
+            cve = str(raw_cve).upper() if raw_cve else None
+            cwe = str(raw_cwe).upper() if raw_cwe else None
+            matched_at = record.get("matched-at") or record.get("matched") or record.get("host")
+            evidence = record.get("extracted-results")
+            if isinstance(evidence, list):
+                evidence = "; ".join(str(item) for item in evidence[:5])
+        else:
+            match = re.match(
+                r"^\[(?P<template>[^\]]+)\]\s+\[(?P<proto>[^\]]+)\]\s+\[(?P<sev>[^\]]+)\]\s+(?P<url>\S+)",
+                line,
+            )
+            if not match:
+                continue
+            template = match.group("template")
+            severity = match.group("sev")
+            matched_at = match.group("url")
+            cve_match = _CVE_RE.search(line)
+            cve = cve_match.group(0).upper() if cve_match else None
+
+        parent = ""
+        if matched_at:
+            endpoint_id = _safe_add_endpoint(graph, str(matched_at), source_tool="nuclei")
+            if endpoint_id:
+                parent = endpoint_id
+                if endpoint_id not in endpoints:
+                    endpoints.append(endpoint_id)
+            else:
+                host = urlparse(str(matched_at)).hostname
+                if host:
+                    parent = f"host:{host}"
+
+        title = f"nuclei: {name or template or 'finding'}"
+        findings.append(
+            graph.add_finding(
+                parent_node_id=parent,
+                title=title[:160],
+                severity=str(severity or "INFO").upper(),
+                evidence=str(evidence or matched_at or line)[:500],
+                artifact_type="nuclei",
+                confidence="high",
+                vulnerability_class=str(template or "template"),
+                cve=cve,
+                cwe=cwe,
+            )
+        )
+
+    return {
+        "parser": "nuclei",
+        "findings_added": findings,
+        "endpoints_added": endpoints,
+        "findings_count": len(findings),
+    }
+
+
+# ===========================================================================
+# Phase 4: dispatcher
+# ===========================================================================
+
+_TOOL_ALIASES: Dict[str, str] = {
+    "nmap": "nmap",
+    "nmap_scan": "nmap",
+    "nmap_scan_ports": "nmap",
+    "nmap_port_scan": "nmap",
+    "ffuf": "ffuf",
+    "ffuf_scan": "ffuf",
+    "ffuf_dir": "ffuf",
+    "gobuster": "gobuster",
+    "gobuster_scan": "gobuster",
+    "dirb": "gobuster",
+    "feroxbuster": "gobuster",
+    "curl": "curl",
+    "curl_request": "curl",
+    "http_probe": "curl",
+    "http_request": "curl",
+    "httpx": "httpx",
+    "httpx_scan": "httpx",
+    "whatweb": "whatweb",
+    "nikto": "nikto",
+    "nikto_scan": "nikto",
+    "nuclei": "nuclei",
+    "nuclei_scan": "nuclei",
+}
+
+
+def _normalize_tool(tool_name: str) -> str:
+    key = re.sub(r"[\s-]+", "_", str(tool_name or "").strip().lower())
+    return _TOOL_ALIASES.get(key, key)
+
+
+def _target_url(target: Optional[str], command: Optional[str]) -> Optional[str]:
+    for candidate in (target, command):
+        if not candidate:
+            continue
+        match = re.search(r"https?://[^\s'\"]+", str(candidate))
+        if match:
+            return match.group(0)
+    return None
+
+
+def parse_tool_output(
+    tool_name: str,
+    command: str = "",
+    stdout: str = "",
+    stderr: str = "",
+    exit_code: Optional[int] = None,
+    graph: Optional[AssetGraph] = None,
+    target: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Normalize one tool execution into graph mutations + a bounded summary.
+
+    Never raises for malformed scanner output: on any parser failure the raw
+    output is reduced to an ANSI-free head/tail excerpt so the LLM can still
+    debug the call.
+    """
+    if graph is None:
+        raise ValueError("parse_tool_output requires an AssetGraph instance")
+
+    tool_key = _normalize_tool(tool_name)
+    combined = "\n".join(part for part in (stdout or "", stderr or "") if part)
+    flags = detect_flags(combined)
+    parser_name = "fallback"
+    payload: Dict[str, Any] = {}
+    error: Optional[str] = None
+
+    try:
+        if tool_key == "nmap":
+            payload = parse_nmap_output(stdout or "", graph)
+            parser_name = payload.get("parser", "nmap")
+        elif tool_key == "ffuf":
+            base = _target_url(target, command)
+            if not base:
+                raise ValueError("ffuf output needs the base URL (-u) to resolve paths")
+            payload = parse_ffuf_json(stdout or "", base, graph)
+            parser_name = "ffuf_json"
+        elif tool_key == "gobuster":
+            base = _target_url(target, command)
+            if not base:
+                raise ValueError("gobuster output needs the base URL (-u)")
+            payload = parse_gobuster_text(stdout or "", base, graph)
+            parser_name = "gobuster_text"
+        elif tool_key == "curl":
+            url = _target_url(target, command)
+            if not url:
+                raise ValueError("curl output needs the requested URL")
+            payload = parse_curl_output(stdout or "", url, graph)
+            parser_name = payload.get("parser", "curl")
+        elif tool_key == "httpx":
+            payload = parse_httpx_output(stdout or "", graph)
+            parser_name = "httpx"
+        elif tool_key == "whatweb":
+            payload = parse_whatweb_output(stdout or "", graph)
+            parser_name = "whatweb"
+        elif tool_key == "nikto":
+            base = _target_url(target, command) or (target or "")
+            if not base:
+                raise ValueError("nikto output needs the scanned target")
+            payload = parse_nikto_output(stdout or "", base, graph)
+            parser_name = "nikto"
+        elif tool_key == "nuclei":
+            payload = parse_nuclei_output(stdout or "", graph)
+            parser_name = "nuclei"
+        else:
+            parser_name = "fallback"
+    except Exception as exc:  # noqa: BLE001 - parsers must never break a tool call
+        error = f"{type(exc).__name__}: {exc}"
+        parser_name = "fallback"
+        payload = {}
+
+    entities = _collect_entity_ids(payload)
+    findings = [entity for entity in entities if entity.startswith("finding:")]
+
+    if flags:
+        parent = _best_parent(graph, _target_url(target, command) or target)
+        flag_finding = graph.add_finding(
+            parent_node_id=parent or "",
+            title=f"Flag artefact captured: {flags[0]}",
+            severity="CRITICAL",
+            evidence=", ".join(flags)[:300],
+            artifact_type="flag",
+            confidence="high",
+        )
+        entities = sorted(set(entities) | {flag_finding})
+        findings = sorted(set(findings) | {flag_finding})
+
+    needs_excerpt = bool(error) or (not entities) or parser_name == "fallback"
+    excerpt = None
+    if needs_excerpt:
+        excerpt = summarize_fallback(stdout, stderr, exit_code)
+
+    alert = flags[0] if flags else (error if error else None)
+    ok = (exit_code in (0, None)) and error is None
+
+    return {
+        "tool": tool_name,
+        "parser": parser_name,
+        "exit_code": exit_code,
+        "ok": ok,
+        "target": target,
+        "entities": entities,
+        "findings": findings,
+        "flags": flags,
+        "alert": alert,
+        "excerpt": excerpt,
+        "error": error,
+        "payload": payload,
     }

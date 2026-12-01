@@ -15,6 +15,7 @@ from tools.parsers import (
     parse_gobuster_text,
     parse_http_response,
     parse_nmap_output,
+    parse_tool_output,
 )
 
 
@@ -142,21 +143,24 @@ class ScoutRunner:
             return blocked
 
         try:
-            tool_norm = tool.strip().lower()
-            if tool_norm in ("nmap", "nmap_scan"):
-                delta = parse_nmap_output(raw_output, self.graph)
-            elif tool_norm in ("ffuf", "ffuf_scan"):
-                delta = parse_ffuf_json(raw_output, target, self.graph)
-            elif tool_norm in ("gobuster", "gobuster_scan"):
-                delta = parse_gobuster_text(raw_output, target, self.graph)
-            else:
-                raise ValueError(f"Unsupported parser tool: '{tool}'")
-
+            normalized = parse_tool_output(
+                tool_name=tool,
+                command=str((params or {}).get("command") or (params or {}).get("cmd") or ""),
+                stdout=raw_output,
+                stderr=str((params or {}).get("stderr") or ""),
+                exit_code=(params or {}).get("exit_code"),
+                graph=self.graph,
+                target=target,
+            )
             self.graph.save()
             return {
                 "status": "ok",
                 "turn": self.current_turn,
-                "delta": delta,
+                "parser": normalized["parser"],
+                "alert": normalized["alert"],
+                "excerpt": normalized["excerpt"],
+                "delta": normalized["payload"],
+                "entities": normalized["entities"],
                 "frontier": self.graph.get_prompt_snapshot(top_k=5),
             }
         except Exception as exc:

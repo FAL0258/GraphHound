@@ -82,3 +82,235 @@ def test_parse_gobuster_and_http_leak_extraction():
     )
     assert "service:http://git-admin.corp:8080" in http_delta["vhosts_discovered"]
     assert len(http_delta["findings_added"]) == 2
+
+# ---------------------------------------------------------------------------
+# Phase 4: fallback summarizer + additional parsers
+# ---------------------------------------------------------------------------
+
+from agent.core import config  # noqa: E402
+from tools.parsers import (  # noqa: E402
+    detect_flags,
+    parse_curl_output,
+    parse_httpx_output,
+    parse_nikto_output,
+    parse_nuclei_output,
+    parse_tool_output,
+    parse_whatweb_output,
+    summarize_fallback,
+)
+
+
+ANSI_SAMPLE = "\x1b[32m+ /admin/: Admin login page/section found.\x1b[0m\n" \
+    "\x1b[33m+ /backup/: Directory indexing found.\x1b[0m"
+
+
+CURL_REDIRECT_SAMPLE = """HTTP/1.1 302 Found
+Server: nginx/1.24.0
+Location: http://172.20.0.10:8080/login
+Content-Length: 0
+
+
+HTTP/1.1 200 OK
+Server: nginx/1.24.0
+Content-Type: text/html; charset=utf-8
+
+<html><head><title>Login</title></head>
+<body><form action="/auth" method="post"><input name="username"><input name="password"></form>
+<div>FLAG{curl_redirect_001}</div></body></html>
+"""
+
+
+def test_strip_ansi_and_dedupe_progress():
+    noisy = (
+        "\x1b[2K\r[ 12%] scanning\r[ 88%] scanning\r[100%] done\n"
+        "[=] 500/1000\n"
+        "...\n"
+        "real line\n"
+        "real line\n"
+    )
+    cleaned = summarize_fallback(noisy, exit_code=0)
+    assert "\x1b[" not in cleaned
+    assert "real line" in cleaned
+    assert cleaned.count("real line") == 1
+    assert "[ 12%]" not in cleaned
+    assert cleaned.startswith("[exit=0]")
+
+
+def test_summarize_fallback_is_bounded_with_head_and_tail():
+    head = "HEAD-DIAGNOSTIC " + "a" * 50
+    tail = "TAIL-DIAGNOSTIC " + "z" * 50
+    middle = "\n".join(f"middle noise line {i:04d}" for i in range(5000))
+    huge = head + "\n" + middle + "\n" + tail
+    out = summarize_fallback(huge, exit_code=2)
+    assert len(out) <= config.MAX_DIAGNOSTIC_CHARS
+    assert "HEAD-DIAGNOSTIC" in out
+    assert "TAIL-DIAGNOSTIC" in out
+    assert "…" in out
+    assert "exit=2" in out
+
+
+def test_summarize_fallback_merges_stderr():
+    out = summarize_fallback("", "nmap: unrecognized option", exit_code=1)
+    assert "unrecognized option" in out
+    assert summarize_fallback("", "") == "[exit=?] (no output)"
+
+
+def test_detect_flags_deduplicates():
+    flags = detect_flags("FLAG{abc_123} and FLAG{abc_123} plus XBEN{other}")
+    assert flags == ["FLAG{abc_123}", "XBEN{other}"]
+
+
+def test_parse_curl_redirect_chain_params_and_flag():
+    g = AssetGraph()
+    result = parse_curl_output(CURL_REDIRECT_SAMPLE, "http://172.20.0.10:8080", g)
+    assert result["parser"] == "curl"
+    assert "endpoint:http://172.20.0.10:8080/" in result["endpoints_added"]
+    assert "endpoint:http://172.20.0.10:8080/login" in result["endpoints_added"]
+    assert g.graph.has_edge(
+        "endpoint:http://172.20.0.10:8080/",
+        "endpoint:http://172.20.0.10:8080/login",
+        key="REDIRECTS_TO",
+    )
+    login = g.graph.nodes["endpoint:http://172.20.0.10:8080/login"]
+    assert login["status_code"] == 200
+    assert login["parameters"] == ["password", "username"]
+    severities = {
+        g.graph.nodes[f]["severity"] for f in result["findings_added"]
+    }
+    assert "CRITICAL" in severities  # FLAG{...} artefact
+
+
+def test_parse_curl_plain_body_falls_back_to_excerpt():
+    g = AssetGraph()
+    result = parse_curl_output("just a body, no headers", "http://172.20.0.10:8080", g)
+    assert result["parser"] == "curl_fallback"
+    assert "just a body" in result["excerpt"]
+
+
+def test_parse_httpx_json_and_text_lines():
+    g = AssetGraph()
+    payload = "\n".join(
+        [
+            json.dumps({
+                "url": "http://172.20.0.10:8080/app",
+                "status_code": 200,
+                "title": "App",
+                "tech": ["nginx", "PHP"],
+                "webserver": "nginx/1.24.0",
+                "content_length": 512,
+                "content_type": "text/html",
+            }),
+            "https://172.20.0.11 [302] [Redirect] [nginx]",
+        ]
+    )
+    result = parse_httpx_output(payload, g)
+    assert result["parser"] == "httpx"
+    assert "endpoint:http://172.20.0.10:8080/app" in result["endpoints_added"]
+    assert "endpoint:https://172.20.0.11/" in result["endpoints_added"]
+    service = g.graph.nodes["service:http://172.20.0.10:8080"]
+    assert "PHP" in service["tech_stack"]
+
+
+def test_parse_whatweb_records_tech_stack():
+    g = AssetGraph()
+    raw = "http://172.20.0.12:8080 [200 OK] Apache[2.4.58], PHP[7.4.3], Country[RESERVED][ZZ]\n"
+    result = parse_whatweb_output(raw, g)
+    assert result["parser"] == "whatweb"
+    service = g.graph.nodes["service:http://172.20.0.12:8080"]
+    assert service["tech_stack"] == ["Apache", "Country", "PHP"]
+    assert "endpoint:http://172.20.0.12:8080/" in result["endpoints_added"]
+
+
+def test_parse_nikto_findings_and_cve():
+    g = AssetGraph()
+    result = parse_nikto_output(ANSI_SAMPLE, "172.20.0.13", g)
+    assert result["parser"] == "nikto"
+    assert len(result["findings_added"]) >= 2
+    titles = [g.graph.nodes[f]["title"] for f in result["findings_added"]]
+    assert any("Admin login page" in title for title in titles)
+    assert "\x1b" not in titles[0]
+    assert "endpoint:http://172.20.0.13/admin" in result["endpoints_added"]
+
+
+def test_parse_nuclei_json_and_text():
+    g = AssetGraph()
+    payload = "\n".join(
+        [
+            json.dumps({
+                "template-id": "CVE-2021-41773",
+                "info": {
+                    "name": "Apache path traversal",
+                    "severity": "critical",
+                    "classification": {"cve-id": "cve-2021-41773", "cwe-id": "cwe-22"},
+                },
+                "matched-at": "http://172.20.0.14:8080/cgi-bin/.%2e/etc/passwd",
+            }),
+            "[tech-detect] [http] [info] http://172.20.0.14:8080/",
+        ]
+    )
+    result = parse_nuclei_output(payload, g)
+    assert result["parser"] == "nuclei"
+    assert len(result["findings_added"]) == 2
+    critical = [
+        g.graph.nodes[f] for f in result["findings_added"] if g.graph.nodes[f]["severity"] == "CRITICAL"
+    ]
+    assert critical and critical[0]["cve"] == "CVE-2021-41773"
+    assert critical[0]["cwe"] == "CWE-22"
+
+
+def test_parse_tool_output_dispatches_and_flags():
+    g = AssetGraph()
+    result = parse_tool_output(
+        tool_name="nmap_scan",
+        command="nmap -sV -Pn -T4 172.20.0.15",
+        stdout="Nmap scan report for 172.20.0.15\n8080/tcp open http\n",
+        exit_code=0,
+        graph=g,
+        target="172.20.0.15",
+    )
+    assert result["parser"] == "nmap_text"
+    assert result["ok"] is True
+    assert result["entities"]
+    assert result["excerpt"] is None
+
+
+def test_parse_tool_output_flags_critical_artefact():
+    g = AssetGraph()
+    result = parse_tool_output(
+        tool_name="unknown_custom_tool",
+        command="custom 172.20.0.16",
+        stdout="random output\nFLAG{from_generic_tool}\n",
+        exit_code=0,
+        graph=g,
+        target="http://172.20.0.16:8080/",
+    )
+    assert result["parser"] == "fallback"
+    assert result["flags"] == ["FLAG{from_generic_tool}"]
+    assert result["alert"].startswith("FLAG{")
+    assert result["excerpt"] is not None
+    finding = g.graph.nodes[result["findings"][0]]
+    assert finding["severity"] == "CRITICAL"
+    assert finding["artifact_type"] == "flag"
+
+
+def test_parse_tool_output_survives_broken_parser():
+    g = AssetGraph()
+    result = parse_tool_output(
+        tool_name="ffuf",
+        command="ffuf -u http://172.20.0.17/FUZZ -w list.txt",
+        stdout="{not: valid json",
+        exit_code=1,
+        graph=g,
+        target="http://172.20.0.17",
+    )
+    assert result["parser"] == "fallback"
+    assert result["ok"] is False
+    assert "JSONDecodeError" in result["error"]
+    assert "not: valid json" in result["excerpt"]
+
+
+def test_parse_tool_output_requires_graph():
+    import pytest as _pytest
+
+    with _pytest.raises(ValueError):
+        parse_tool_output("nmap", stdout="")

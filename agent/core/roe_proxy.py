@@ -1,68 +1,541 @@
-# Save as ~/GraphHound/agent/core/roe_proxy.py
-#
-# NOTE: Phase 5 (full MCP Streamable-HTTP interception + graph ingestion) lands
-# in this module; Phase 2/3 only need the wire-level guard here so the proxy can
-# never forward an out-of-scope call.
+"""MCP RoE + graph interception proxy (:5001 -> kali-server-mcp :5000).
+
+Wire protocol
+-------------
+Hermes talks **Streamable HTTP** to ``http://127.0.0.1:5001/mcp``. This module
+speaks the exact same JSON-RPC dialect upstream to
+``http://127.0.0.1:5000/mcp`` and forwards everything transparently
+(``initialize``, ``tools/list``, notifications, GET SSE streams) with one
+exception: ``tools/call``.
+
+Pipeline for ``tools/call``
+---------------------------
+1. **Pre-flight** - ``safety.py`` validates every target-bearing argument. An
+   out-of-scope call is answered immediately with a JSON-RPC error (code
+   ``-32001``) carrying the actionable remediation text; nothing is forwarded.
+2. **Dedup** - an already-executed ``(tool, target, args)`` tuple is refused
+   (code ``-32002``) and the agent is handed the current frontier instead.
+3. **Upstream** - approved calls are forwarded with a ``270s`` timeout
+   (``240s`` Kali subprocess < ``270s`` proxy < ``300s`` Hermes MCP).
+4. **Ingest + delta** - raw stdout is parsed into ``data/asset_graph.json`` and
+   the tool result gains a compact block: exit status, any ``FLAG{...}`` alert,
+   the Top-K graph delta and a bounded diagnostic excerpt.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import re
+from typing import Any, Dict, List, Mapping, Optional, Tuple
+
 import httpx
 import uvicorn
 from fastapi import FastAPI, Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response, StreamingResponse
+from starlette.background import BackgroundTask
 
 from agent.core import config
-from agent.core.safety import (
-    DEFAULT_VALIDATOR,
-    ScopeViolationError,
-    validate_raw_shell_string,
-)
+from agent.core.graph import AssetGraph
+from agent.core.safety import DEFAULT_VALIDATOR, ScopeViolationError
+from tools.parsers import parse_tool_output, summarize_fallback
 
-KALI_MCP_BACKEND = f"http://{config.KALI_MCP_HOST}:{config.KALI_MCP_PORT}"
-app = FastAPI()
-client = httpx.AsyncClient(
-    base_url=KALI_MCP_BACKEND, timeout=float(config.ROE_PROXY_UPSTREAM_TIMEOUT)
-)
+logger = logging.getLogger("graphhound.roe_proxy")
+
+UPSTREAM_BASE_URL = f"http://{config.KALI_MCP_HOST}:{config.KALI_MCP_PORT}"
+MCP_PATH = config.ROE_PROXY_MCP_PATH  # "/mcp"
+
+#: JSON-RPC / MCP error codes used by the guard.
+ROE_VIOLATION_CODE = -32001
+DUPLICATE_ACTION_CODE = -32002
+UPSTREAM_ERROR_CODE = -32003
+
+#: Headers we must not copy when proxying (hop-by-hop / recomputed by httpx).
+_SKIP_REQUEST_HEADERS = {
+    "host",
+    "content-length",
+    "connection",
+    "keep-alive",
+    "proxy-authenticate",
+    "proxy-authorization",
+    "te",
+    "trailers",
+    "transfer-encoding",
+    "upgrade",
+}
+_SKIP_RESPONSE_HEADERS = {
+    "content-length",
+    "content-encoding",
+    "transfer-encoding",
+    "connection",
+}
+_FORWARD_RESPONSE_HEADERS = {"content-type", "mcp-session-id", "cache-control"}
+
+_EXIT_CODE_RE = re.compile(r"exit[_\s-]?code\s*[:=]\s*(?P<code>-?\d{1,3})", re.IGNORECASE)
+_NUMERIC_EXIT_RE = re.compile(r"\"exit_code\"\s*:\s*(?P<code>-?\d{1,3})")
 
 
-@app.api_route("/{path:path}", methods=["GET", "POST"])
-async def guarded_forward(path: str, request: Request):
-    body_bytes = await request.body()
-    if request.method == "POST" and body_bytes:
-        try:
-            payload = await request.json()
-            # Validate target/url/command fields present in kali-server-mcp JSON payloads
-            if isinstance(payload, dict):
-                if "target" in payload and payload["target"]:
-                    t = str(payload["target"])
-                    if t.startswith(("http://", "https://")):
-                        DEFAULT_VALIDATOR.validate_url(t)
-                    else:
-                        DEFAULT_VALIDATOR.validate_host(t)
-                if "url" in payload and payload["url"]:
-                    DEFAULT_VALIDATOR.validate_url(str(payload["url"]))
-                if "command" in payload and payload["command"]:
-                    validate_raw_shell_string(str(payload["command"]))
-        except ScopeViolationError as exc:
-            return JSONResponse(
-                status_code=403,
-                content={"success": False, "error": f"RoE Scope Violation: {exc}"},
-            )
-        except Exception:
-            pass
+# ---------------------------------------------------------------------------
+# Helpers
+# ---------------------------------------------------------------------------
 
-    resp = await client.request(
-        method=request.method,
-        url=f"/{path}",
-        content=body_bytes,
-        headers={"Content-Type": request.headers.get("Content-Type", "application/json")},
+
+def _jsonrpc_error(request_id: Any, code: int, message: str, data: Optional[Mapping[str, Any]] = None) -> Dict[str, Any]:
+    error: Dict[str, Any] = {"code": code, "message": message}
+    if data:
+        error["data"] = dict(data)
+    return {"jsonrpc": "2.0", "id": request_id, "error": error}
+
+
+def _first_target(arguments: Optional[Mapping[str, Any]]) -> Optional[str]:
+    """Best-effort extraction of the primary target from tool arguments."""
+    if not arguments:
+        return None
+    for key in ("url", "target", "host", "ip", "hostname", "address", "command", "cmd"):
+        value = arguments.get(key)
+        if isinstance(value, str) and value.strip():
+            if key in ("command", "cmd"):
+                match = re.search(r"https?://\S+", value)
+                if match:
+                    return match.group(0)
+                match = re.search(r"\b\d{1,3}(?:\.\d{1,3}){3}\b", value)
+                if match:
+                    return match.group(0)
+                continue
+            return value.strip()
+    return None
+
+
+def _extract_exit_code(text: str) -> Optional[int]:
+    match = _EXIT_CODE_RE.search(text) or _NUMERIC_EXIT_RE.search(text)
+    if not match:
+        return None
+    try:
+        return int(match.group("code"))
+    except ValueError:
+        return None
+
+
+def _result_text(result: Any) -> str:
+    """Flatten an MCP ``tools/call`` result into plain text."""
+    if not isinstance(result, dict):
+        return json.dumps(result, ensure_ascii=False)
+    chunks: List[str] = []
+    for item in result.get("content") or []:
+        if isinstance(item, dict) and isinstance(item.get("text"), str):
+            chunks.append(item["text"])
+        elif isinstance(item, str):
+            chunks.append(item)
+    if not chunks and "structuredContent" in result:
+        return json.dumps(result["structuredContent"], ensure_ascii=False)
+    return "\n".join(chunks)
+
+
+def _build_summary_block(parsed: Mapping[str, Any], delta: Mapping[str, Any]) -> str:
+    """Compact, budget-bounded block appended to the MCP tool result."""
+    status = "ok" if parsed.get("ok") else "error"
+    lines = [
+        f"[RoE-PROXY] tool={parsed.get('tool')} parser={parsed.get('parser')} "
+        f"exit={parsed.get('exit_code')} status={status}"
+    ]
+    if parsed.get("flags"):
+        lines.append(f"ALERT: flag captured -> {parsed['flags'][0]}")
+    elif parsed.get("alert"):
+        lines.append(f"ALERT: {str(parsed['alert'])[:300]}")
+
+    lines.append(str(delta.get("markdown", "")))
+
+    if parsed.get("excerpt"):
+        excerpt = str(parsed["excerpt"]).strip()
+        if excerpt:
+            lines.append("--- diagnostic excerpt ---")
+            lines.append(excerpt)
+
+    text = "\n".join(part for part in lines if part)
+    budget = config.MAX_DELTA_MARKDOWN_CHARS + config.MAX_DIAGNOSTIC_CHARS
+    if len(text) > budget:
+        text = text[: budget - 20].rstrip() + "\n…(truncated)"
+    return text
+
+
+def _augment_tool_result(result: Any, summary: str) -> Any:
+    """Append the RoE/graph summary to an MCP ``tools/call`` result."""
+    if not isinstance(result, dict):
+        return {"content": [{"type": "text", "text": summary}, {"type": "text", "text": str(result)}]}
+    content = result.get("content")
+    if isinstance(content, list):
+        result = dict(result)
+        result["content"] = list(content) + [{"type": "text", "text": summary}]
+        return result
+    result = dict(result)
+    result["content"] = [{"type": "text", "text": summary}]
+    return result
+
+
+def _postprocess_message(payload: Dict[str, Any], tool_name: str, arguments: Mapping[str, Any], graph: AssetGraph, before) -> Tuple[Dict[str, Any], Dict[str, Any]]:
+    """Ingest the tool result and attach the Top-K delta. Returns (payload, parsed)."""
+    result = payload.get("result")
+    raw_text = _result_text(result)
+    exit_code = _extract_exit_code(raw_text)
+    target = _first_target(arguments)
+
+    parsed = parse_tool_output(
+        tool_name=tool_name,
+        command=str(arguments.get("command") or arguments.get("cmd") or ""),
+        stdout=raw_text,
+        stderr="",
+        exit_code=exit_code,
+        graph=graph,
+        target=target,
     )
-    return JSONResponse(status_code=resp.status_code, content=resp.json())
+    delta = graph.compute_top_k_delta(
+        before,
+        k=config.TOP_K_DELTA,
+        duplicate=False,
+        tool=tool_name,
+        target=target,
+    )
+    summary = _build_summary_block(parsed, delta)
+    payload = dict(payload)
+    payload["result"] = _augment_tool_result(result, summary)
+    return payload, parsed
 
 
-if __name__ == "__main__":
+def _postprocess_sse(raw_body: bytes, tool_name: str, arguments: Mapping[str, Any], graph: AssetGraph, before) -> Tuple[bytes, int]:
+    """Rewrite SSE frames of a tools/call response (best effort)."""
+    try:
+        text = raw_body.decode("utf-8", errors="replace")
+    except Exception:  # pragma: no cover - decode with errors never raises
+        return raw_body, 0
+
+    out_frames: List[str] = []
+    processed = 0
+    for frame in text.split("\n\n"):
+        if not frame.strip():
+            continue
+        lines = frame.split("\n")
+        rebuilt: List[str] = []
+        for line in lines:
+            if not line.startswith("data:"):
+                rebuilt.append(line)
+                continue
+            data = line[len("data:") :].strip()
+            if not data or data == "[DONE]":
+                rebuilt.append(line)
+                continue
+            try:
+                message = json.loads(data)
+            except json.JSONDecodeError:
+                rebuilt.append(line)
+                continue
+            if isinstance(message, dict) and isinstance(message.get("result"), dict):
+                message, _ = _postprocess_message(message, tool_name, arguments, graph, before)
+                processed += 1
+                rebuilt.append("data: " + json.dumps(message, ensure_ascii=False))
+            else:
+                rebuilt.append(line)
+        out_frames.append("\n".join(rebuilt))
+    return ("\n\n".join(out_frames) + "\n\n").encode("utf-8"), processed
+
+
+# ---------------------------------------------------------------------------
+# Application factory
+# ---------------------------------------------------------------------------
+
+
+def create_app(
+    upstream_transport: Optional[httpx.AsyncBaseTransport] = None,
+    graph_path: Optional[str] = None,
+) -> FastAPI:
+    """Build the proxy app.
+
+    ``upstream_transport``/``graph_path`` exist so tests can inject a mock
+    kali-server-mcp and a throw-away graph file.
+    """
+    app = FastAPI(title="GraphHound RoE Proxy", version="0.2.0")
+    app.state.upstream_transport = upstream_transport
+    app.state.graph_path = str(graph_path or config.ASSET_GRAPH_PATH)
+    app.state.graph_lock = asyncio.Lock()
+
+    def _client() -> httpx.AsyncClient:
+        return httpx.AsyncClient(
+            base_url=UPSTREAM_BASE_URL,
+            timeout=float(config.ROE_PROXY_UPSTREAM_TIMEOUT),
+            transport=app.state.upstream_transport,
+        )
+
+    def _forward_headers(request: Request) -> Dict[str, str]:
+        return {
+            key: value
+            for key, value in request.headers.items()
+            if key.lower() not in _SKIP_REQUEST_HEADERS
+        }
+
+    async def _forward(request: Request, body: bytes) -> httpx.Response:
+        async with _client() as client:
+            return await client.request(
+                method=request.method,
+                url=UPSTREAM_BASE_URL + MCP_PATH,
+                content=body,
+                headers=_forward_headers(request),
+            )
+
+    async def _forward_stream(request: Request) -> StreamingResponse:
+        """Pass a GET SSE stream through without buffering (MCP keep-alive)."""
+        client = _client()
+        try:
+            upstream_request = client.build_request(
+                method=request.method,
+                url=UPSTREAM_BASE_URL + MCP_PATH,
+                headers=_forward_headers(request),
+            )
+            upstream = await client.send(upstream_request, stream=True)
+        except httpx.HTTPError as exc:
+            await client.aclose()
+            logger.error("upstream MCP stream unreachable: %s", exc)
+            return JSONResponse(
+                status_code=502,
+                content={"error": f"kali-server-mcp unreachable: {exc}"},
+            )
+
+        async def _cleanup() -> None:
+            await upstream.aclose()
+            await client.aclose()
+
+        headers = {
+            key: value
+            for key, value in upstream.headers.items()
+            if key.lower() in _FORWARD_RESPONSE_HEADERS
+            and key.lower() not in _SKIP_RESPONSE_HEADERS
+        }
+
+        async def _body():
+            # Mock/one-shot responses are already consumed; replay their bytes.
+            if upstream.is_stream_consumed:
+                yield upstream.content
+                return
+            async for chunk in upstream.aiter_raw():
+                yield chunk
+
+        return StreamingResponse(
+            _body(),
+            status_code=upstream.status_code,
+            headers=headers,
+            background=BackgroundTask(_cleanup),
+        )
+
+    def _response_from_upstream(upstream: httpx.Response, content: Optional[bytes] = None) -> Response:
+        payload = upstream.content if content is None else content
+        headers = {
+            key: value
+            for key, value in upstream.headers.items()
+            if key.lower() in _FORWARD_RESPONSE_HEADERS
+            and key.lower() not in _SKIP_RESPONSE_HEADERS
+        }
+        return Response(
+            content=payload,
+            status_code=upstream.status_code,
+            headers=headers,
+        )
+
+    @app.get("/healthz")
+    async def healthz() -> Dict[str, Any]:
+        graph = AssetGraph.load(app.state.graph_path)
+        snapshot = graph.get_prompt_snapshot(top_k=1)
+        return {
+            "status": "ok",
+            "upstream": UPSTREAM_BASE_URL,
+            "graph_path": app.state.graph_path,
+            "timeouts": config.TIMEOUT_HIERARCHY,
+            "graph_totals": snapshot["graph_totals"],
+        }
+
+    @app.api_route(MCP_PATH, methods=["GET", "POST", "DELETE", "PUT", "OPTIONS"])
+    async def mcp_endpoint(request: Request) -> Response:
+        body = await request.body()
+
+        payload: Optional[Dict[str, Any]] = None
+        if body:
+            try:
+                parsed_body = json.loads(body)
+                if isinstance(parsed_body, dict):
+                    payload = parsed_body
+            except json.JSONDecodeError:
+                payload = None  # not JSON (e.g. empty or malformed) -> transparent forward
+
+        is_tool_call = bool(payload and payload.get("method") == "tools/call")
+        request_id = payload.get("id") if payload else None
+        params = (payload or {}).get("params") or {}
+        tool_name = str(params.get("name") or "")
+        arguments = params.get("arguments") or {}
+        if not isinstance(arguments, Mapping):
+            arguments = {}
+
+        # ---- 1. Pre-flight RoE gate ---------------------------------------
+        if is_tool_call:
+            try:
+                DEFAULT_VALIDATOR.validate_tool_arguments(tool_name, arguments)
+            except ScopeViolationError as exc:
+                logger.warning("RoE blocked %s: %s", tool_name, exc)
+                message = str(exc)
+                if not message.lower().startswith("roe rejection"):
+                    message = f"RoE rejection: {message}"
+                return JSONResponse(
+                    status_code=200,
+                    content=_jsonrpc_error(
+                        request_id,
+                        ROE_VIOLATION_CODE,
+                        message,
+                        {
+                            "roe_violation": True,
+                            "tool": tool_name,
+                            "allowed_targets": list(config.ALLOWED_TARGET_CIDRS),
+                            "target_vm": config.TARGET_VM_IP,
+                        },
+                    ),
+                )
+
+            # ---- 2. Duplicate action gate ---------------------------------
+            graph = AssetGraph.load(app.state.graph_path)
+            target = _first_target(arguments) or tool_name
+            params_for_hash = {
+                key: value
+                for key, value in arguments.items()
+                if key not in ("timeout", "session_id", "call_id")
+            }
+            already_ran, digest = graph.has_executed(tool_name, target, params_for_hash)
+            if already_ran:
+                frontier = graph.get_frontier(top_k=config.FRONTIER_TOP_K)
+                next_best = frontier[0]["id"] if frontier else None
+                return JSONResponse(
+                    status_code=200,
+                    content=_jsonrpc_error(
+                        request_id,
+                        DUPLICATE_ACTION_CODE,
+                        (
+                            f"Duplicate action blocked (md5={digest}): this exact "
+                            f"(tool, target, args) tuple already ran and a repeat "
+                            "produces zero graph delta. "
+                            + (
+                                f"Explore the current frontier instead: {next_best}."
+                                if next_best
+                                else "Pick an untested port/endpoint from the graph."
+                            )
+                        ),
+                        {
+                            "duplicate_action": True,
+                            "action_md5": digest,
+                            "frontier_top_k": frontier[:5],
+                        },
+                    ),
+                )
+
+        # ---- 3. Upstream execution ----------------------------------------
+        if request.method == "GET":
+            return await _forward_stream(request)
+
+        try:
+            upstream = await _forward(request, body)
+        except httpx.HTTPError as exc:
+            logger.error("upstream MCP unreachable: %s", exc)
+            if is_tool_call:
+                return JSONResponse(
+                    status_code=200,
+                    content=_jsonrpc_error(
+                        request_id,
+                        UPSTREAM_ERROR_CODE,
+                        f"kali-server-mcp unreachable at {UPSTREAM_BASE_URL}: {exc}",
+                        {"upstream": UPSTREAM_BASE_URL},
+                    ),
+                )
+            return JSONResponse(
+                status_code=502,
+                content={"error": f"kali-server-mcp unreachable: {exc}"},
+            )
+
+        if not is_tool_call:
+            return _response_from_upstream(upstream)
+
+        content_type = upstream.headers.get("content-type", "")
+
+        # ---- 4. Post-processing + graph ingestion --------------------------
+        async with app.state.graph_lock:
+            graph = AssetGraph.load(app.state.graph_path)
+            before = graph.snapshot()
+
+            try:
+                if "application/json" in content_type:
+                    try:
+                        message = json.loads(upstream.content or b"{}")
+                    except json.JSONDecodeError:
+                        return _response_from_upstream(upstream)
+
+                    if isinstance(message, dict) and message.get("result") is not None:
+                        message, parsed = _postprocess_message(
+                            message, tool_name, arguments, graph, before
+                        )
+                        if parsed.get("ok"):
+                            graph.record_action(tool_name, target, params_for_hash)
+                        graph.save(app.state.graph_path)
+                        return JSONResponse(
+                            status_code=upstream.status_code,
+                            content=message,
+                            headers={
+                                key: value
+                                for key, value in upstream.headers.items()
+                                if key.lower() == "mcp-session-id"
+                            },
+                        )
+
+                    # JSON-RPC error from upstream: pass through, keep state intact.
+                    return _response_from_upstream(upstream)
+
+                if "text/event-stream" in content_type:
+                    rewritten, processed = _postprocess_sse(
+                        upstream.content, tool_name, arguments, graph, before
+                    )
+                    if processed:
+                        graph.record_action(tool_name, target, params_for_hash)
+                    graph.save(app.state.graph_path)
+                    return _response_from_upstream(upstream, content=rewritten)
+            except Exception as exc:  # noqa: BLE001 - never lose a real tool result
+                logger.exception("post-processing failed for %s: %s", tool_name, exc)
+                return _response_from_upstream(upstream)
+
+            # Unknown content type: never swallow the payload; log an excerpt.
+            logger.warning(
+                "unparsed MCP content-type %r; excerpt=%s",
+                content_type,
+                summarize_fallback(
+                    stdout=upstream.text if upstream.content else "",
+                    exit_code=upstream.status_code,
+                    max_chars=200,
+                ),
+            )
+            return _response_from_upstream(upstream)
+
+    return app
+
+
+app = create_app()
+
+
+def main() -> None:
+    logging.basicConfig(
+        level=logging.INFO,
+        format="%(asctime)s %(levelname)s %(name)s %(message)s",
+    )
+    logger.info(
+        "RoE proxy listening on http://%s:%s%s -> %s (upstream %ss)",
+        config.ROE_PROXY_HOST,
+        config.ROE_PROXY_PORT,
+        MCP_PATH,
+        UPSTREAM_BASE_URL,
+        config.ROE_PROXY_UPSTREAM_TIMEOUT,
+    )
     uvicorn.run(app, host=config.ROE_PROXY_HOST, port=config.ROE_PROXY_PORT)
 
 
-"""
-kali_mcp:
-      command: "mcp-server"
-      args: ["--server", "http://127.0.0.1:5001"]
-"""
+if __name__ == "__main__":
+    main()

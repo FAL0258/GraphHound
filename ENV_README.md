@@ -137,6 +137,10 @@ python3 -m benchmark_platform.server \
 
 SSH into the **Agent VM** (`ssh kali@192.168.87.10`) using `tmux` or separate tabs:
 
+0. **Reset run state (before each evaluation):**
+   ```bash
+   cd ~/GraphHound && ./reset-run.sh   # wipes data/asset_graph.json + Hermes state
+   ```
 1. **Start Kali MCP Backend (Tab A):**
    ```bash
    kali-server-mcp --ip 127.0.0.1 --port 5000

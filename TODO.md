@@ -38,16 +38,16 @@
   - Flag redundant commands when a tool call produces zero graph delta on an already-scanned `(target, tool, args)` tuple.
 
 ## Phase 4: Tool Output Parsers (`tools/parsers.py`)
-- [ ] Build modular, fault-tolerant parsers mapping `(tool_name, command, stdout, stderr, exit_code)` to normalized graph entities:
+- [x] Build modular, fault-tolerant parsers mapping `(tool_name, command, stdout, stderr, exit_code)` to normalized graph entities:
   - `nmap` (XML `-oX -` or standard grepable/text port/service tables).
   - `curl` / `httpx` / `whatweb` (status codes, response headers, server banners, redirects, CGI/form paths).
   - `ffuf` / `gobuster` / `dirb` (discovered paths, status codes, content lengths, word/line filters).
   - `nikto` / `nuclei` / generic exploit/CGI probes (findings, status, key response snippets, and `FLAG{...}` pattern detection).
-- [ ] Implement a safe fallback summarizer when no specialized parser matches or when a command errors out: strip ANSI escape codes, deduplicate repetitive progress bars, and retain head/tail diagnostic lines (`<= 1,500` chars) alongside the graph delta.
+- [x] Implement a safe fallback summarizer when no specialized parser matches or when a command errors out: strip ANSI escape codes, deduplicate repetitive progress bars, and retain head/tail diagnostic lines (`<= 1,500` chars) alongside the graph delta.
 
 ## Phase 5: MCP RoE & Graph Proxy (`agent/core/roe_proxy.py`)
-- [ ] Inspect `kali-server-mcp` (`127.0.0.1:5000`) wire protocol (`Streamable HTTP` vs. `SSE`) so `roe_proxy.py` (`127.0.0.1:5001`) exposes an identical MCP interface to Hermes.
-- [ ] Wire the `tools/call` interception pipeline:
+- [x] Inspect `kali-server-mcp` (`127.0.0.1:5000`) wire protocol (`Streamable HTTP` vs. `SSE`) so `roe_proxy.py` (`127.0.0.1:5001`) exposes an identical MCP interface to Hermes.
+- [x] Wire the `tools/call` interception pipeline:
   1. **Pre-flight check:** Validate tool name and arguments through `safety.py`. If out-of-scope, return a structured MCP tool error response immediately without forwarding to `:5000`.
   2. **Upstream execution:** Forward approved calls to `http://127.0.0.1:5000` with a `270s` timeout.
   3. **Post-processing & Graph Ingestion:** Pass raw tool output through `tools/parsers.py`, update `graph.py` (`data/asset_graph.json`), and format the MCP response with:
@@ -58,6 +58,6 @@
 
 ## Phase 6: HunXiang Target Alignment, SOP & End-to-End Verification
 - [ ] Align HunXiang target advertisement on `hunxiang-lab` (either set `--public-accessible-host` to the Target VM's range IP with allowed published ports or standardize on routed `172.16.0.0/12` container bridge IPs) so `start_challenge` never hands `localhost` URLs to Hermes.
-- [ ] Write `scout_sop.md` instructing Hermes how to interpret Top-$K$ Graph Deltas, select bounded scanner flags (e.g., `nmap -sV -Pn -T4 --top-ports 1000`, `ffuf -s`), avoid rescanning zero-delta targets, and verify `FLAG{...}` artifacts.
-- [ ] Update `~/reset-hermes.sh` (or add a companion `reset-run.sh` in `~/GraphHound`) to clear `~/GraphHound/data/asset_graph.json` alongside Hermes session state before each clean evaluation run.
+- [x] Write `scout_sop.md` instructing Hermes how to interpret Top-$K$ Graph Deltas, select bounded scanner flags (e.g., `nmap -sV -Pn -T4 --top-ports 1000`, `ffuf -s`), avoid rescanning zero-delta targets, and verify `FLAG{...}` artifacts.
+- [x] Update `~/reset-hermes.sh` (or add a companion `reset-run.sh` in `~/GraphHound`) to clear `~/GraphHound/data/asset_graph.json` alongside Hermes session state before each clean evaluation run.
 - [ ] Run unit tests (`pytest`) and execute a full end-to-end smoke test against a live HunXiang challenge (`cve-2014-6271-web`), confirming `hermes mcp list` succeeds via `:5001`, `localhost` probes are blocked, `asset_graph.json` populates accurately, and token usage per turn stays bounded.
