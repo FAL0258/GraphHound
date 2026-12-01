@@ -21,6 +21,8 @@ PROJECT_ROOT: Final[Path] = Path(__file__).resolve().parents[2]
 DATA_DIR: Final[Path] = PROJECT_ROOT / "data"
 ASSET_GRAPH_PATH: Final[Path] = DATA_DIR / "asset_graph.json"
 FAILURE_DOSSIER_PATH: Final[Path] = DATA_DIR / "failure_dossier.jsonl"
+#: One JSON line per guarded tool call (ingest / duplicate / blocked).
+RUN_EVENTS_PATH: Final[Path] = DATA_DIR / "run_events.jsonl"
 LOG_DIR: Final[Path] = DATA_DIR / "logs"
 
 # ---------------------------------------------------------------------------

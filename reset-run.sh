@@ -24,10 +24,11 @@ echo "[reset-run] project root: ${ROOT}"
 rm -f "${ROOT}/data/asset_graph.json"
 rm -f "${ROOT}/data/asset_graph.json".*
 rm -f "${ROOT}/data/failure_dossier.jsonl"
+rm -f "${ROOT}/data/run_events.jsonl"
 rm -rf "${ROOT}/data/logs"
 mkdir -p "${ROOT}/data"
 touch "${ROOT}/data/.gitkeep"
-echo "[reset-run] cleared data/asset_graph.json, failure_dossier.jsonl, data/logs"
+echo "[reset-run] cleared data/asset_graph.json, failure_dossier.jsonl, run_events.jsonl, data/logs"
 
 # 2. Verify no stale state remains
 if [[ -e "${ROOT}/data/asset_graph.json" ]]; then

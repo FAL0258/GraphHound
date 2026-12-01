@@ -28,6 +28,7 @@ import asyncio
 import json
 import logging
 import re
+from datetime import datetime, timezone
 from typing import Any, Dict, List, Mapping, Optional, Tuple
 
 import httpx
@@ -263,8 +264,11 @@ def _augment_tool_result(result: Any, summary: str) -> Any:
     return result
 
 
-def _postprocess_message(payload: Dict[str, Any], tool_name: str, arguments: Mapping[str, Any], graph: AssetGraph, before) -> Tuple[Dict[str, Any], Dict[str, Any]]:
-    """Ingest the tool result and attach the Top-K delta. Returns (payload, parsed)."""
+def _postprocess_message(payload: Dict[str, Any], tool_name: str, arguments: Mapping[str, Any], graph: AssetGraph, before) -> Tuple[Dict[str, Any], Dict[str, Any], Dict[str, Any]]:
+    """Ingest the tool result and attach the Top-K delta.
+
+    Returns ``(payload, parsed, delta)``.
+    """
     result = payload.get("result")
     raw_text = _result_text(result)
     exit_code = _extract_exit_code(raw_text)
@@ -289,7 +293,7 @@ def _postprocess_message(payload: Dict[str, Any], tool_name: str, arguments: Map
     summary = _build_summary_block(parsed, delta)
     payload = dict(payload)
     payload["result"] = _augment_tool_result(result, summary)
-    return payload, parsed
+    return payload, parsed, delta
 
 
 def _postprocess_sse(raw_body: bytes, tool_name: str, arguments: Mapping[str, Any], graph: AssetGraph, before) -> Tuple[bytes, int]:
@@ -320,7 +324,7 @@ def _postprocess_sse(raw_body: bytes, tool_name: str, arguments: Mapping[str, An
                 rebuilt.append(line)
                 continue
             if isinstance(message, dict) and isinstance(message.get("result"), dict):
-                message, _ = _postprocess_message(message, tool_name, arguments, graph, before)
+                message, _, _ = _postprocess_message(message, tool_name, arguments, graph, before)
                 processed += 1
                 rebuilt.append("data: " + json.dumps(message, ensure_ascii=False))
             else:
@@ -339,6 +343,7 @@ def create_app(
     graph_path: Optional[str] = None,
     upstream_mode: Optional[str] = None,
     upstream_url: Optional[str] = None,
+    run_events_path: Optional[str] = None,
 ) -> FastAPI:
     """Build the proxy app.
 
@@ -359,6 +364,26 @@ def create_app(
     app.state.upstream_mode = mode
     app.state.sse_client = None
     app.state.sse_lock = asyncio.Lock()
+    app.state.run_events_path = str(run_events_path or config.RUN_EVENTS_PATH)
+
+    def _log_event(kind: str, tool: str, target: str, **fields: Any) -> None:
+        """Append one JSON line per guarded call (RSI evidence, not a log sink)."""
+        record = {
+            "ts": datetime.now(timezone.utc).isoformat(),
+            "event": kind,
+            "tool": tool,
+            "target": target,
+            **fields,
+        }
+        path = app.state.run_events_path
+        try:
+            from pathlib import Path as _Path
+
+            _Path(path).parent.mkdir(parents=True, exist_ok=True)
+            with open(path, "a", encoding="utf-8") as handle:
+                handle.write(json.dumps(record, sort_keys=True, default=str) + "\n")
+        except OSError as exc:  # pragma: no cover - telemetry must never break a call
+            logger.warning("cannot append run event to %s: %s", path, exc)
 
     def _client() -> httpx.AsyncClient:
         return httpx.AsyncClient(
@@ -520,12 +545,27 @@ def create_app(
             graph = AssetGraph.load(app.state.graph_path)
             before = graph.snapshot()
             try:
-                processed, parsed = _postprocess_message(
+                processed, parsed, delta = _postprocess_message(
                     message, tool_name, arguments, graph, before
                 )
                 if parsed.get("ok"):
                     graph.record_action(tool_name, target, dict(params_for_hash))
                 graph.save(app.state.graph_path)
+                counts = delta.get("counts", {})
+                _log_event(
+                    "ingest",
+                    tool_name,
+                    str(target),
+                    source="mcp",
+                    parser=parsed.get("parser"),
+                    ok=parsed.get("ok"),
+                    exit_code=parsed.get("exit_code"),
+                    flags=parsed.get("flags") or [],
+                    new_nodes=counts.get("new_nodes", 0),
+                    changed_nodes=counts.get("changed_nodes", 0),
+                    new_edges=counts.get("new_edges", 0),
+                    delta_chars=len(str(delta.get("markdown", ""))),
+                )
             except Exception as exc:  # noqa: BLE001 - never lose a real tool result
                 logger.exception("post-processing failed for %s: %s", tool_name, exc)
                 return JSONResponse(status_code=200, content=message)
@@ -567,6 +607,14 @@ def create_app(
                 if not message.lower().startswith("roe rejection"):
                     message = f"RoE rejection: {message}"
                 logger.warning("RoE blocked %s %s: %s", request.method, path, message)
+                _log_event(
+                    "blocked",
+                    tool_name,
+                    str(_first_target(payload or {}) or path),
+                    source="rest",
+                    path=path,
+                    reason=message[:300],
+                )
                 return JSONResponse(
                     status_code=403,
                     content={
@@ -584,6 +632,15 @@ def create_app(
                 if already_ran:
                     frontier = graph.get_frontier(top_k=config.FRONTIER_TOP_K)
                     next_best = frontier[0]["id"] if frontier else None
+                    _log_event(
+                        "duplicate",
+                        tool_name,
+                        str(target),
+                        source="rest",
+                        path=path,
+                        action_md5=digest,
+                        next_best=next_best,
+                    )
                     return JSONResponse(
                         status_code=200,
                         content={
@@ -655,6 +712,22 @@ def create_app(
                 if parsed.get("ok"):
                     graph.record_action(tool_name, target, payload or {})
                 graph.save(app.state.graph_path)
+                counts = delta.get("counts", {})
+                _log_event(
+                    "ingest",
+                    tool_name,
+                    str(target),
+                    source="rest",
+                    path=path,
+                    parser=parsed.get("parser"),
+                    ok=parsed.get("ok"),
+                    exit_code=exit_code,
+                    flags=parsed.get("flags") or [],
+                    new_nodes=counts.get("new_nodes", 0),
+                    changed_nodes=counts.get("changed_nodes", 0),
+                    new_edges=counts.get("new_edges", 0),
+                    delta_chars=len(str(delta.get("markdown", ""))),
+                )
             except Exception as exc:  # noqa: BLE001 - never lose a tool result
                 logger.exception("REST post-processing failed for %s: %s", tool_name, exc)
                 return _response_from_upstream(upstream)
@@ -677,6 +750,7 @@ def create_app(
             "upstream_mode": app.state.upstream_mode,
             "upstream_sse_path": config.UPSTREAM_SSE_PATH,
             "graph_path": app.state.graph_path,
+            "run_events_path": app.state.run_events_path,
             "timeouts": config.TIMEOUT_HIERARCHY,
             "graph_totals": snapshot["graph_totals"],
         }
@@ -717,6 +791,13 @@ def create_app(
                 DEFAULT_VALIDATOR.validate_tool_arguments(tool_name, arguments)
             except ScopeViolationError as exc:
                 logger.warning("RoE blocked %s: %s", tool_name, exc)
+                _log_event(
+                    "blocked",
+                    tool_name,
+                    str(_first_target(arguments) or tool_name),
+                    source="mcp",
+                    reason=str(exc)[:300],
+                )
                 message = str(exc)
                 if not message.lower().startswith("roe rejection"):
                     message = f"RoE rejection: {message}"
@@ -741,6 +822,14 @@ def create_app(
             if already_ran:
                 frontier = graph.get_frontier(top_k=config.FRONTIER_TOP_K)
                 next_best = frontier[0]["id"] if frontier else None
+                _log_event(
+                    "duplicate",
+                    tool_name,
+                    str(target),
+                    source="mcp",
+                    action_md5=digest,
+                    next_best=next_best,
+                )
                 return JSONResponse(
                     status_code=200,
                     content=_jsonrpc_error(

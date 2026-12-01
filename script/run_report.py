@@ -1,0 +1,126 @@
+#!/usr/bin/env python3
+"""Summarise one evaluation run from data/run_events.jsonl.
+
+    python script/run_report.py                # summary + last 15 events
+    python script/run_report.py --tail 40      # longer timeline
+    python script/run_report.py --fail-on duplicates
+
+Exit code: 0 normally; with --fail-on <dup|block|error> it returns 1 when any
+such event exists (useful as a Stage-3 gate).
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from collections import Counter, defaultdict
+from pathlib import Path
+from typing import Any, Dict, List
+
+DEFAULT_PATH = Path(__file__).resolve().parents[1] / "data" / "run_events.jsonl"
+
+
+def load(path: Path) -> List[Dict[str, Any]]:
+    if not path.exists():
+        return []
+    events: List[Dict[str, Any]] = []
+    for line in path.read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            events.append(json.loads(line))
+        except json.JSONDecodeError:
+            continue
+    return events
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Summarise a GraphHound run")
+    parser.add_argument("--path", default=str(DEFAULT_PATH))
+    parser.add_argument("--tail", type=int, default=15)
+    parser.add_argument(
+        "--fail-on",
+        choices=["duplicates", "blocked", "errors"],
+        action="append",
+        default=[],
+        help="return 1 if any such event exists",
+    )
+    args = parser.parse_args()
+
+    path = Path(args.path)
+    events = load(path)
+    if not events:
+        print(f"no run events at {path}")
+        return 1
+
+    kinds = Counter(event.get("event", "?") for event in events)
+    tools: Dict[str, Dict[str, Any]] = defaultdict(
+        lambda: {"calls": 0, "ok": 0, "errors": 0, "nodes": 0, "delta_chars": 0, "flags": 0}
+    )
+    parsers: Counter = Counter()
+    for event in events:
+        if event.get("event") != "ingest":
+            continue
+        bucket = tools[event.get("tool", "?")]
+        bucket["calls"] += 1
+        bucket["ok"] += 1 if event.get("ok") else 0
+        bucket["errors"] += 0 if event.get("ok") else 1
+        bucket["nodes"] += int(event.get("new_nodes") or 0)
+        bucket["delta_chars"] += int(event.get("delta_chars") or 0)
+        bucket["flags"] += len(event.get("flags") or [])
+        parsers[str(event.get("parser") or "?")] += 1
+
+    print(f"run events: {path}  ({len(events)} records)")
+    print(f"  ingest={kinds.get('ingest', 0)} duplicate={kinds.get('duplicate', 0)} "
+          f"blocked={kinds.get('blocked', 0)}")
+    if parsers:
+        print("  parsers: " + ", ".join(f"{name}={count}" for name, count in parsers.most_common()))
+    print()
+    print(f"  {'tool':<18}{'calls':>6}{'ok':>4}{'err':>4}{'nodes':>7}{'Δchars':>8}{'flags':>6}")
+    for name, bucket in sorted(tools.items(), key=lambda item: -item[1]["calls"]):
+        print(
+            f"  {name:<18}{bucket['calls']:>6}{bucket['ok']:>4}{bucket['errors']:>4}"
+            f"{bucket['nodes']:>7}{bucket['delta_chars']:>8}{bucket['flags']:>6}"
+        )
+
+    total_nodes = sum(bucket["nodes"] for bucket in tools.values())
+    total_chars = sum(bucket["delta_chars"] for bucket in tools.values())
+    calls = sum(bucket["calls"] for bucket in tools.values())
+    if calls:
+        print(f"\n  avg new nodes/call: {total_nodes / calls:.2f}"
+              f"   avg delta size: {total_chars / calls:.0f} chars"
+              f"   flags captured: {sum(b['flags'] for b in tools.values())}")
+
+    print(f"\n  last {args.tail} events:")
+    for event in events[-args.tail:]:
+        label = event.get("event")
+        if label == "ingest":
+            print(f"    {event.get('ts', '')[11:19]} ingest   {event.get('tool'):<14}"
+                  f"{event.get('parser', ''):<12} +{event.get('new_nodes', 0)} nodes"
+                  f"  {event.get('target', '')}")
+        elif label == "duplicate":
+            print(f"    {event.get('ts', '')[11:19]} DUPLICATE {event.get('tool'):<14}"
+                  f"next={event.get('next_best')}")
+        elif label == "blocked":
+            print(f"    {event.get('ts', '')[11:19]} BLOCKED   {event.get('tool'):<14}"
+                  f"{str(event.get('reason', ''))[:80]}")
+        else:
+            print(f"    {event.get('ts', '')[11:19]} {label:<9} {event}")
+
+    failures = 0
+    if "duplicates" in args.fail_on:
+        failures += kinds.get("duplicate", 0)
+    if "blocked" in args.fail_on:
+        failures += kinds.get("blocked", 0)
+    if "errors" in args.fail_on:
+        failures += sum(bucket["errors"] for bucket in tools.values())
+    if failures:
+        print(f"\nGATE FAILED: {failures} disallowed event(s)")
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

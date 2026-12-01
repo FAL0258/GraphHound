@@ -109,7 +109,20 @@ cd ~/GraphHound && source .venv/bin/activate && python -m agent.core.roe_proxy
 hermes
 ```
 
-### 6. Verify before scanning
+### 6. Run telemetry (Stage 3 evidence)
+
+```bash
+# one JSON line per guarded call: ingest / duplicate / blocked
+tail -f data/run_events.jsonl
+python script/run_report.py                 # per-tool summary + timeline
+python script/run_report.py --fail-on errors # gate a run on parser failures
+```
+
+Each record carries tool, parser, target, exit code, flag hits, new-node/edge
+counts and the delta size, so a run can be compared epoch-over-epoch without
+re-reading raw scanner output.
+
+### 7. Verify before scanning
 
 ```bash
 cd ~/GraphHound && ./script/verify_lab.sh   # expect: failed: 0

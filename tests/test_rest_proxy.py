@@ -70,7 +70,11 @@ def call(app, method: str, path: str, payload: Any = None) -> httpx.Response:
 
 
 def make_app(tmp_path: Path, upstream: FlaskUpstream):
-    return create_app(upstream_transport=upstream.transport(), graph_path=tmp_path / "graph.json")
+    return create_app(
+        upstream_transport=upstream.transport(),
+        graph_path=tmp_path / "graph.json",
+        run_events_path=str(tmp_path / "run_events.jsonl"),
+    )
 
 
 def test_health_is_transparent(tmp_path: Path):
@@ -223,3 +227,46 @@ def test_unknown_envelope_keeps_payload_and_stores_summary(tmp_path: Path):
     body = response.json()
     assert body["ports"] == [{"port": 8080, "state": "open"}]  # untouched
     assert "Graph Δ" in body["graph_summary"]
+
+
+def read_events(tmp_path: Path):
+    path = tmp_path / "run_events.jsonl"
+    if not path.exists():
+        return []
+    return [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
+
+
+def test_ingest_is_recorded_in_the_run_ledger(tmp_path: Path):
+    upstream = FlaskUpstream()
+    app = make_app(tmp_path, upstream)
+
+    call(app, "POST", "/api/tools/nmap", {"target": "192.168.87.20", "ports": "8080"})
+
+    events = read_events(tmp_path)
+    assert len(events) == 1
+    event = events[0]
+    assert event["event"] == "ingest"
+    assert event["tool"] == "nmap"
+    assert event["source"] == "rest"
+    assert event["parser"] == "nmap_text"
+    assert event["ok"] is True
+    assert event["new_nodes"] >= 1
+    assert event["delta_chars"] > 0
+    assert event["ts"]
+
+
+def test_duplicate_and_block_events_are_recorded(tmp_path: Path):
+    upstream = FlaskUpstream()
+    app = make_app(tmp_path, upstream)
+    payload = {"target": "172.20.0.10", "ports": "8080"}
+
+    call(app, "POST", "/api/tools/nmap", payload)
+    call(app, "POST", "/api/tools/nmap", payload)  # duplicate
+    call(app, "POST", "/api/command", {"command": "curl http://127.0.0.1:8080/"})  # blocked
+
+    events = read_events(tmp_path)
+    kinds = [event["event"] for event in events]
+    assert kinds == ["ingest", "duplicate", "blocked"]
+    assert events[1]["action_md5"]
+    assert "RoE rejection" in events[2]["reason"]
+    assert "loopback" in events[2]["reason"]
