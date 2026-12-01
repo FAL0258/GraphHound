@@ -6,14 +6,25 @@ if it rejects a call, do not retry the same call — fix the target or flags.
 
 ## 1. Target hygiene (non-negotiable)
 
-* Every target must be a routed `172.16.x.x` challenge container **or** the
-  Target Range VM `192.168.87.20` with a published port.
-* HunXiang may advertise `http://localhost:<port>`. That URL points at the
-  agent's own loopback. Rewrite it:
-  * published port on the range VM: `http://192.168.87.20:<port>/`
-  * routed container: `http://172.16.x.x:<container_port>/`
-* Never scan `127.0.0.0/8`, `localhost`, `0.0.0.0`, `::1`, `192.168.87.0/24`
-  (except `.20`) or the control-plane ports `5000` (MCP) / `8888` (LLM tunnel).
+* Every target is one of exactly two forms:
+  * **published port** on the Target Range VM: `http://192.168.87.20:<port>/`
+    (works on the shared `/24`; no extra route needed), or
+  * **routed container IP**: `http://172.16.x.x:<container_port>/`
+    (requires `ip route add 172.16.0.0/12 via 192.168.87.20` on the agent).
+* HunXiang may advertise `http://localhost:<port>`. That is the agent's own
+  loopback — rewrite it to `http://192.168.87.20:<port>/` and continue.
+* Never scan `127.0.0.0/8`, `localhost`, `0.0.0.0`, `::1`, any `192.168.87.x`
+  **except `.20`**, public/WAN addresses, or the agent's own control plane
+  (`192.168.87.10:5000/:8888`). Ports 5000/8888 are fine *on a challenge*.
+* Which form works right now? Diagnose before scanning:
+  ```bash
+  ip route get 172.16.0.5              # "unreachable" => use .20:<port> instead
+  curl -sI --max-time 3 http://192.168.87.20:<port>/ | head -1
+  curl -sI --max-time 3 http://172.16.x.y:<container_port>/ | head -1
+  ```
+  If `.20:<port>` fails, the container port is probably published on the
+  target VM's `127.0.0.1` only (`docker ps --format '{{.Ports}}'` there) — then
+  the routed `172.16.x.y` form is the only path.
 
 ## 2. Reading the Top-K Graph Delta
 

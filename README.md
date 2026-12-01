@@ -48,7 +48,9 @@ The core engineering objectives are:
 ---
 
 ## Key Architectural Constraints to Respect During Implementation
-1. **The `localhost` Target URL Trap:** When HunXiang runs with `--public-accessible-host localhost`, `start_challenge` returns URLs like `http://localhost:<port>`. If `kali-agent` scans `localhost`, it scans its own loopback (`127.0.0.1`) instead of `hunxiang-lab`. Targets ingested by `graph.py` and permitted by `roe_proxy.py` must resolve strictly to routed `172.16.0.0/12` container IPs or the Target VM's range IP (with matching published ports allowed if used)—never `127.0.0.1` or `localhost`.
+1. **The `localhost` Target URL Trap:** When HunXiang runs with `--public-accessible-host localhost`, `start_challenge` returns URLs like `http://localhost:<port>`. If `kali-agent` scans `localhost`, it scans its own loopback (`127.0.0.1`) instead of `hunxiang-lab`. Targets ingested by `graph.py` and permitted by `roe_proxy.py` must resolve strictly to either (a) the Target Range VM's published ports `192.168.87.20:<published_port>`, or (b) routed `172.16.0.0/12` container IPs — never `127.0.0.1` or `localhost`.
+
+   Only `192.168.87.20` is in scope inside the management `/24`; the agent's own address (`.10`), the hypervisor bridge (`.1`) and every other host there are refused. Control-plane ports (`5000`, `8888`) are refused **only on the agent side** (loopback / `192.168.87.10`), because a challenge container may legitimately publish those ports on the Target VM.
 2. **Timeout Hierarchy:** Keep timeouts strictly ordered so upstream callers do not drop connections mid-scan:
    $$\text{Kali Subprocess } (240\text{s}) < \text{RoE Proxy Upstream } (270\text{s}) < \text{client.py HTTP } (285\text{s}) \le \text{Hermes MCP } (300\text{s})$$
    `agent/core/config.py` asserts this ordering at import time (`validate_timeout_hierarchy()`).

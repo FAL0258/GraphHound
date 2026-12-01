@@ -482,8 +482,15 @@ class ScopeValidator:
         return normalize_host(host), port
 
     def validate_port(self, port: int, host: str = "") -> int:
-        """Reject ports that belong to the agent's own control plane."""
-        if port in self.control_plane_ports:
+        """Reject agent-side control-plane ports; remote challenge ports are fine.
+
+        ``:5000``/``:8888`` only matter on the Agent VM itself (kali-server-mcp and
+        the LLM tunnel). A challenge container may legitimately publish those ports
+        on the Target Range VM, so the rule is host-scoped, not port-scoped.
+        """
+        if port in self.control_plane_ports and (
+            is_localhost(host) or host.strip() == config.AGENT_VM_IP
+        ):
             raise ControlPlaneTargetError(
                 f"RoE rejection: port {port} on '{host}' is the agent control plane "
                 f"(kali-server-mcp :5000 / LLM tunnel :8888), not a challenge "

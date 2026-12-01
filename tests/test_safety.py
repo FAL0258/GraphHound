@@ -118,9 +118,27 @@ def test_allowlisted_lab_hostname_allowed():
 
 
 @pytest.mark.parametrize("port", [5000, 8888])
-def test_control_plane_ports_blocked(port):
+def test_control_plane_ports_blocked_on_agent_side(port):
+    from agent.core import config as cfg
+    from agent.core.safety import DEFAULT_VALIDATOR
+
     with pytest.raises(ControlPlaneTargetError):
-        probe(url=f"http://172.16.0.5:{port}/mcp")
+        DEFAULT_VALIDATOR.validate_port(port, "127.0.0.1")
+    with pytest.raises(ControlPlaneTargetError):
+        DEFAULT_VALIDATOR.validate_port(port, cfg.AGENT_VM_IP)
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://192.168.87.20:32768/api/challenges",  # published challenge port
+        "http://192.168.87.20:8088/",
+        "http://172.16.0.5:5000/",  # a challenge app may really listen on 5000
+        "http://192.168.87.20:8888/",
+    ],
+)
+def test_remote_challenge_ports_are_allowed(url):
+    assert probe(url=url)["status"] == "ok"
 
 
 @pytest.mark.parametrize("url", ["ftp://172.16.0.5/x", "file:///etc/passwd", "gopher://172.16.0.5/"])
