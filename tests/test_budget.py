@@ -101,3 +101,44 @@ def test_budget_can_be_disabled(tmp_path, monkeypatch):
     )
     response = _call(app, "/api/command", {"command": "timeout 300 python3 /home/kali/x.py"})
     assert response.status_code == 200
+
+
+def test_repeated_impossible_command_escalates(tmp_path):
+    calls = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request)
+        return httpx.Response(200, json={"success": True, "stdout": "x", "return_code": 0})
+
+    events = tmp_path / "run_events.jsonl"
+    app = create_app(
+        upstream_transport=httpx.MockTransport(handler),
+        graph_path=tmp_path / "g.json",
+        run_events_path=str(events),
+    )
+    command = "timeout 280 python3 /home/kali/a15_wait2.py"
+    first = _call(app, "/api/command", {"command": command}).json()
+    second = _call(app, "/api/command", {"command": command}).json()
+
+    assert first["retry_count"] == 1
+    assert second["retry_count"] == 2
+    assert "refused 2 times" in second["error"]
+    assert second["frontier_top_k"] == []
+    assert calls == []
+
+    kinds = [json.loads(line)["event"] for line in events.read_text().splitlines() if line.strip()]
+    assert kinds == ["budget", "budget_repeat"]
+
+
+def test_identical_command_gets_repeat_advisory(tmp_path):
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"success": True, "stdout": "closed", "return_code": 0})
+
+    app = create_app(
+        upstream_transport=httpx.MockTransport(handler),
+        graph_path=tmp_path / "g.json",
+        run_events_path=str(tmp_path / "e.jsonl"),
+    )
+    payload = {"command": "python3 /home/kali/a15_poll.py"}
+    assert "REPEAT" not in _call(app, "/api/command", payload).json()["stdout"]
+    assert "REPEAT" in _call(app, "/api/command", payload).json()["stdout"]

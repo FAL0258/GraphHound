@@ -73,9 +73,11 @@ def main() -> int:
         parsers[str(event.get("parser") or "?")] += 1
 
     print(f"run events: {path}  ({len(events)} records)")
+    repeats = sum(1 for event in events if event.get("event") == "ingest" and event.get("repeat"))
     print(f"  ingest={kinds.get('ingest', 0)} duplicate={kinds.get('duplicate', 0)} "
           f"blocked={kinds.get('blocked', 0)} timeout={kinds.get('timeout', 0)} "
-          f"budget={kinds.get('budget', 0)}")
+          f"budget={kinds.get('budget', 0)}(+{kinds.get('budget_repeat', 0)} repeat) "
+          f"repeat={repeats}")
     elapsed = [
         float(event.get("elapsed_s") or 0)
         for event in events
@@ -162,7 +164,7 @@ def main() -> int:
     if "timeouts" in args.fail_on:
         failures += kinds.get("timeout", 0)
     if "budget" in args.fail_on:
-        failures += kinds.get("budget", 0)
+        failures += kinds.get("budget", 0) + kinds.get("budget_repeat", 0)
     if failures:
         print(f"\nGATE FAILED: {failures} disallowed event(s)")
         return 1

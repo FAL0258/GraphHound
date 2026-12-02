@@ -25,6 +25,7 @@ Pipeline for ``tools/call``
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import logging
 import re
@@ -272,6 +273,7 @@ def _build_summary_block(
     delta: Mapping[str, Any],
     include_excerpt: bool = True,
     budget_note: str = "",
+    repeat_note: str = "",
 ) -> str:
     """Compact, budget-bounded block appended to the MCP tool result."""
     status = "ok" if parsed.get("ok") else "error"
@@ -288,6 +290,8 @@ def _build_summary_block(
 
     if budget_note:
         lines.append(f"⚠ BUDGET: {budget_note}")
+    if repeat_note:
+        lines.append(f"⚠ REPEAT: {repeat_note}")
 
     if include_excerpt and parsed.get("excerpt"):
         excerpt = str(parsed["excerpt"]).strip()
@@ -417,6 +421,8 @@ def create_app(
     app.state.sse_client = None
     app.state.sse_lock = asyncio.Lock()
     app.state.run_events_path = str(run_events_path or config.RUN_EVENTS_PATH)
+    # Identical impossible commands should not be retried blindly.
+    app.state.budget_refusals: Dict[str, int] = {}
 
     def _log_event(kind: str, tool: str, target: str, **fields: Any) -> None:
         """Append one JSON line per guarded call (RSI evidence, not a log sink)."""
@@ -657,32 +663,60 @@ def create_app(
         target = _first_target(payload or {}) or tool_name
 
         budget_note = ""
+        repeat_note = ""
         if is_write and payload is not None:
             command_value = payload.get("command") or payload.get("cmd")
             if isinstance(command_value, str):
                 budget = audit_command(command_value)
                 if budget.violations and config.BUDGET_ENFORCE:
                     message = "RoE rejection (budget): " + budget.violation_text()
-                    logger.warning("budget blocked %s: %s", path, message)
+                    key = hashlib.md5(command_value.encode("utf-8")).hexdigest()[:12]
+                    retries = app.state.budget_refusals.get(key, 0) + 1
+                    app.state.budget_refusals[key] = retries
+                    if retries > 1:
+                        message += (
+                            f" This identical command has now been refused {retries} "
+                            "times and cannot succeed — change the command (e.g. "
+                            f"`timeout {config.MAX_SHELL_TIMEOUT - 60}`) instead of "
+                            "retrying it."
+                        )
+                    logger.warning("budget blocked %s (x%s): %s", path, retries, message)
                     _log_event(
-                        "budget",
+                        "budget_repeat" if retries > 1 else "budget",
                         tool_name,
                         str(target),
                         source="rest",
                         path=path,
                         command=command_value[:160],
+                        retry_count=retries,
                         reason=message[:300],
                     )
+                    graph = AssetGraph.load(app.state.graph_path)
+                    frontier = graph.get_frontier(top_k=3)
                     return JSONResponse(
                         status_code=403,
                         content={
                             "error": message,
                             "budget_violation": True,
+                            "retry_count": retries,
                             "tool": tool_name,
                             "max_shell_timeout": config.MAX_SHELL_TIMEOUT,
+                            "frontier_top_k": frontier,
                         },
                     )
                 budget_note = budget.warning_text()
+
+                # Warn (do not block) when the exact same command already ran:
+                # polls look identical but should vary their interval.
+                graph = AssetGraph.load(app.state.graph_path)
+                already_ran, digest = graph.has_executed(
+                    tool_name, target, {"command": command_value}
+                )
+                if already_ran:
+                    repeat_note = (
+                        f"identical command already executed (md5={digest[:10]}); if this "
+                        "was a poll, vary the interval or arguments so the result differs."
+                    )
             try:
                 if is_generic_command and isinstance(command_value, str):
                     DEFAULT_VALIDATOR.validate_shell_payload(command_value)
@@ -860,6 +894,7 @@ def create_app(
                     hint_nodes=parsed.get("hint_nodes", 0),
                     script_files=parsed.get("script_files", 0),
                     budget_warning=budget_note,
+                    repeat=bool(repeat_note),
                     elapsed_s=elapsed,
                     delta_chars=len(str(delta.get("markdown", ""))),
                 )
@@ -873,7 +908,11 @@ def create_app(
         # The REST reply carries the full stdout, so repeating a head/tail excerpt
         # in the delta would only burn tokens. Keep it only for opaque envelopes.
         summary = _build_summary_block(
-            parsed, delta, include_excerpt=not has_text_field, budget_note=budget_note
+            parsed,
+            delta,
+            include_excerpt=not has_text_field,
+            budget_note=budget_note,
+            repeat_note=repeat_note,
         )
         return JSONResponse(
             status_code=upstream.status_code,

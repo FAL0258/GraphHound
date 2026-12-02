@@ -99,6 +99,15 @@ This is enforced, not just advised: `timeout N > 240` is refused pre-flight
 180s gets a `⚠ BUDGET:` line in the tool result. Disable with
 `GRAPHOUND_ENFORCE_BUDGET=0`.
 
+**Polling etiquette** when a challenge port has not bound yet:
+
+* poll in **≤90s chunks**, at most two of them; vary the command between polls
+  (e.g. different progress line/argument) — an identical argv gets a
+  `⚠ REPEAT:` advisory and cannot teach you anything new;
+* prefer asking the platform (`start_challenge` / challenge status) over sleeping;
+* once the port is open, probe with `curl -s -m 5 -o /dev/null -w '%{http_code} %{size_download}' <url>`
+  — the `-w` summary is parsed into the endpoint's status code.
+
 ## 3. Bounded scanner invocations
 
 | Goal | Command shape |

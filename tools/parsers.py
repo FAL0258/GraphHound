@@ -690,15 +690,57 @@ def _parse_curl_blocks(text: str) -> List[Dict[str, Any]]:
     return blocks
 
 
+_CURL_WRITE_OUT_RE = re.compile(r"^\s*(?P<status>\d{3})(?:\s+(?P<size>\d+))?\s*$", re.MULTILINE)
+
+
+def _parse_curl_write_out(raw_text: str) -> Optional[tuple]:
+    """Parse ``curl -w '%{http_code} %{size_download}'`` output (last probe wins)."""
+    matches = [m for m in _CURL_WRITE_OUT_RE.finditer(strip_ansi(raw_text or "")) if m.group("status")]
+    if not matches:
+        return None
+    last = matches[-1]
+    size_text = last.group("size")
+    return int(last.group("status")), int(size_text) if size_text else None
+
+
 def parse_curl_output(
     raw_text: str,
     url: str,
     graph: AssetGraph,
     target_ip_hint: Optional[str] = None,
 ) -> Dict[str, Any]:
-    """Parse ``curl -s -i`` output: status, headers, redirects, params, flags."""
+    """Parse ``curl -s -i`` output, or ``curl -w '%{http_code} ...'`` summaries."""
     blocks = _parse_curl_blocks(raw_text)
     if not blocks:
+        write_out = _parse_curl_write_out(raw_text)
+        if write_out is not None:
+            status, size = write_out
+            parsed = urlparse(url)
+            if parsed.hostname:
+                try:
+                    service_id = graph.add_webapp(
+                        ip=target_ip_hint or parsed.hostname,
+                        port=parsed.port or (443 if parsed.scheme == "https" else 80),
+                        scheme=parsed.scheme or "http",
+                        vhost=parsed.hostname if INTERNAL_FQDN_REGEX.fullmatch(parsed.hostname) else None,
+                    )
+                    endpoint_id = graph.add_endpoint(
+                        webapp_url=f"{parsed.scheme or 'http'}://{parsed.netloc}",
+                        path=parsed.path or "/",
+                        status_code=status,
+                        content_length=size,
+                        source_tool="curl",
+                    )
+                    graph.mark_status(endpoint_id, ScanStatus.SCANNED)
+                except ScopeViolationError:
+                    pass
+                else:
+                    return {
+                        "parser": "curl_write_out",
+                        "endpoints_added": [endpoint_id],
+                        "services_touched": [service_id],
+                        "findings_added": [],
+                    }
         return {
             "parser": "curl_fallback",
             "endpoints_added": [],

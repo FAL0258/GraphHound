@@ -469,3 +469,19 @@ def test_generic_parser_needs_a_host_to_attach_ports():
     # no host context and no URL -> nothing guessed
     assert result["parser"] == "fallback"
     assert result["entities"] == []
+
+
+def test_curl_write_out_is_parsed_into_endpoint_status():
+    g = AssetGraph()
+    result = parse_tool_output(
+        "curl",
+        command="curl -s -m 8 -o /dev/null -w '%{http_code} %{size_download}' http://192.168.87.20:38333/admin",
+        stdout="403 199\n",
+        exit_code=0,
+        graph=g,
+        target="http://192.168.87.20:38333/admin",
+    )
+    assert result["parser"] == "curl_write_out"
+    endpoint = g.graph.nodes["endpoint:http://192.168.87.20:38333/admin"]
+    assert endpoint["status_code"] == 403
+    assert endpoint["content_length"] == 199
