@@ -300,11 +300,13 @@ def test_upstream_timeout_returns_504_and_records_event(tmp_path: Path):
     assert response.status_code == 504
     body = response.json()
     assert body["timeout"] is True
-    assert "Split the scan" in body["error"]
+    assert "under ~180s" in body["error"]
+    assert body["command"] == "nmap -sV 172.20.0.10"
 
     events = [json.loads(line) for line in events_path.read_text().splitlines() if line.strip()]
     assert events and events[0]["event"] == "timeout"
     assert events[0]["proxy_ceiling_s"] == 270
+    assert events[0]["command"].startswith("nmap -sV")
 
 
 def test_ingest_event_records_elapsed_time(tmp_path: Path):

@@ -70,6 +70,30 @@ Most of a run is `execute_command` (curl / python scripts), so two habits matter
 * re-read the frontier from the delta instead of re-reading files;
 * keep exploit scripts small and print only the interesting lines.
 
+## 2c. Keep every call under the proxy ceiling
+
+The proxy waits **270s** and then returns `504 timeout` with **no result** — the
+upstream command is *not* cancelled, so a long script keeps running while the
+agent moves on. Budget worst-case, not typical:
+
+```text
+poll deadline 210s + 6 HTTP probes x 8s + overhead ≈ 260s   # 10s from the cliff
+```
+
+Anything close to the ceiling should be **chunked**:
+
+```python
+# one call = one bounded chunk; re-invoke if still not open
+deadline = time.time() + 60
+...
+print("state: open" if opened else "state: pending")   # new output each call
+```
+
+Rules of thumb: per-call work ≤ **180s**; HTTP probe timeouts ≤ 5s; if you shell
+out, `timeout N` must be **≤ 240** (above 270 the call can never succeed). A
+`pending` result is not a failure — poll again with a different command line (the
+duplicate gate keys on the exact argv).
+
 ## 3. Bounded scanner invocations
 
 | Goal | Command shape |

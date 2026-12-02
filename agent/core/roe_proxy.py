@@ -721,27 +721,36 @@ def create_app(
         except httpx.TimeoutException as exc:
             elapsed = round(time.perf_counter() - started, 1)
             logger.error("upstream REST timed out after %ss: %s", elapsed, exc)
+            frontier = AssetGraph.load(app.state.graph_path).get_frontier(top_k=3)
+            next_best = frontier[0]["id"] if frontier else None
+            command_text = str((payload or {}).get("command") or "")[:300]
             _log_event(
                 "timeout",
                 tool_name,
                 str(target),
                 source="rest",
                 path=path,
+                command=command_text,
                 elapsed_s=elapsed,
                 proxy_ceiling_s=config.ROE_PROXY_UPSTREAM_TIMEOUT,
+                next_best=next_best,
             )
             return JSONResponse(
                 status_code=504,
                 content={
                     "error": (
                         f"kali-server-mcp did not answer within "
-                        f"{config.ROE_PROXY_UPSTREAM_TIMEOUT}s (the command may still "
-                        "be running upstream). Split the scan into narrower steps or "
-                        f"cap the script's own `timeout` below "
-                        f"{config.ROE_PROXY_UPSTREAM_TIMEOUT}s."
+                        f"{config.ROE_PROXY_UPSTREAM_TIMEOUT}s, so no result was "
+                        "captured. The command may still be running upstream (it is "
+                        "not cancelled by this timeout). Keep per-call work under "
+                        "~180s and split long waits into shorter polls; the graph and "
+                        "target state persist between calls."
                     ),
                     "timeout": True,
                     "elapsed_s": elapsed,
+                    "command": command_text,
+                    "frontier_top_k": frontier,
+                    "next_best": next_best,
                 },
             )
         except httpx.HTTPError as exc:
@@ -976,6 +985,19 @@ def create_app(
 
         try:
             upstream = await _forward(request, body)
+        except httpx.TimeoutException as exc:
+            logger.error("upstream MCP timed out: %s", exc)
+            return JSONResponse(
+                status_code=200,
+                content=_jsonrpc_error(
+                    request_id,
+                    UPSTREAM_ERROR_CODE,
+                    f"kali-server-mcp did not answer within "
+                    f"{config.ROE_PROXY_UPSTREAM_TIMEOUT}s; no result captured. Keep "
+                    "per-call work under ~180s and split long waits into shorter polls.",
+                    {"timeout": True, "command": str((payload or {}).get("command") or "")[:300]},
+                ),
+            )
         except httpx.HTTPError as exc:
             logger.error("upstream MCP unreachable: %s", exc)
             if is_tool_call:
