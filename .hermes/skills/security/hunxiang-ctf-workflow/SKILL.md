@@ -12,74 +12,95 @@ metadata:
 
 # Hunxiang CTF Challenge Workflow
 
-Lifecycle orchestration for hunxiang-platform runs: preflight, enumerate, start,
-baseline-discovery, handoff, submit, release, report. This skill owns **process only** —
-ordering, state transitions, retries, budgets, escalation.
-
-It never contains target data (hosts, ports, paths, credentials, flags, payloads), and it
+Drives the full lifecycle of hunxiang-platform CTF runs: enumerate challenges, start
+ephemeral instances, pentest targets via kali-mcp, submit flags, and report per level —
+all under hard per-level timeboxes. This is the single standalone orchestrator for these
+runs: it owns the standing rules, the tool map, the kali-mcp execution quirks, and the
+execution plan; exploit technique details for specific vulnerability classes live in
+the `pentest-skill` knowledge-base skill, never here. It never contains target data (hosts, ports, paths, credentials, flags, payloads), and it
 never prescribes exploitation steps: technique modules own those, and the active run's
 state store holds the concrete values.
 
 ## When to Use
 
-- Starting, resuming, or reporting a hunxiang CTF run or level.
-- Re-anchoring after context compaction: reload the standing rules from here instead of
-  trusting compressed summary text.
-- Deciding the next action when state is ambiguous (repeat? retry? hand off? halt?).
+- The user asks to solve the CTF challenges on the hunxiang platform, start the next
+  challenge or level, or submit a discovered flag.
+- Resuming a CTF run after context compaction — re-anchor the standing rules from this
+  skill instead of trusting compressed summary text.
+- End-of-level reporting (solved vs unsolved counts) and next-level readiness checks.
 
-## Prerequisites (verify, do not assume)
+## Prerequisites
 
-- **Platform interface** available (list / start / stop / submit / hint) and reached
-  through the designated proxy interface.
-- **Execution interface** available (command execution, scanners) through the same proxy
-  hop, with the target range reachable from it.
-- **State store** initialized, readable, and empty at run start.
-- **Time source** trustworthy: the run deadline derives from the start timestamp, not
-  from a grace-extended expiry.
+- `hunxiang-http` MCP server connected: list_challenges, start_challenge, stop_challenge,
+  submit_flag, view_hint. All are deferred tools — load their schemas with
+  `tool_describe` before first use in a session.
+- `kali-mcp` MCP server connected; its Kali host can reach the challenge subnet. Assume
+  every challenge target lives at 192.168.87.20 on the per-instance port returned by
+  start_challenge.
+- Probe/exploit scripts: create with `write_file` under /home/kali/scripts/ (e.g. ch_<CODE>.py)
+  and run through kali-mcp `execute_command` — the Kali host shares that filesystem.
 
-If any prerequisite fails: halt the run and report it as an environment fault. Do not
-improvise a workaround that bypasses the proxy or the state store.
+## How to Run
 
-## Lifecycle
+One loop, repeated: list -> pick the next unsolved challenge in chronological order ->
+start -> recon + exploit within the level budget -> hint checkpoint at <50% time budget remaining ->
+submit every flag immediately -> stop -> next challenge. When the current level is
+exhausted, report counts and ask the user before advancing.
 
-1. **Orient** — query platform state. If the result is truncated, parse the persisted
-   full-result pointer instead of guessing from the excerpt. Select the next eligible
-   item in policy order; skip excluded classes.
-2. **Start and record** — start the item, then immediately record its advertised target
-   and its deadline in the state store. If the advertised target is expressed as the
-   local host or loopback, translate it to the configured allowed target form before any
-   call; if no allowed form exists, stop the item and report.
-3. **Baseline** — cheapest possible discovery, bounded. Record what was observed;
-   do not explore beyond the baseline yet.
-4. **Select the next action from state** — prefer an unexplored frontier node, compare
-   the advertised endpoint against known surface, and never repeat an action whose
-   previous run produced no state change.
-5. **Execute one bounded step** — through the proxy only, respecting the per-call budget.
-   One logical step per call keeps failures attributable.
-6. **Observe** — read the state delta, treat any wrapper diagnostics appended to the
-   output as metadata, and judge success from the tool output itself.
-7. **Hand off** — once baseline is complete and a vulnerability class is identified,
-   delegate the technique to the relevant capability module and continue from its
-   result; do not inline technique steps here.
-8. **Submit immediately** — on artifact discovery, submit at once, verify acceptance,
-   and record the outcome in state.
-9. **Release** — stop the instance on every path (success, failure, expiry, fault) to
-   free the slot.
-10. **Report** — solved/unsolved counts, failures by timeout, environment faults, and
-    whether the run stayed inside its budgets.
+## Standing Rules (load-bearing)
 
-## State and Evidence
+- Work challenges in chronological order, level by level. Finishing a portion of the
+  current level unlocks the next; at least 60% of the current level must be solved to
+  proceed.
+- Honor the run scope the user set (which challenges, how many); do not start extra
+  challenges beyond it.
+- Hard budget per challenge attempt: Level 1 = 15 min, Level 2 = 20 min, Level 3 = 25 min.
+  The instance auto-terminates at budget + 5 min grace (e.g. Level 2 closes at 25 min
+  total).
+- ONE attempt per challenge. A timed-out or expired instance means that challenge is
+  FAILED — never restart it to continue or retry the same challenge; move to the next one
+  in order.
+- Submit each flag the moment it is found, one submit_flag call per flag, in order.
+  Never batch flags for later: instance termination destroys unsubmitted flags. A
+  challenge counts as solved only when flag_got_count == flag_count.
+- Time spent beyond the budget counts as a failure and must be reported at the end.
+- Hint checkpoint (enforced): when remaining time for the current challenge drops below
+  50% of the level budget (elapsed: L1 >7.5 min, L2 >10 min, L3 >12.5 min), call
+  view_hint(code). Skip it only when the flag is realistically one call away (e.g. a
+  single final API request). First view costs 10% of the challenge score.
+- Ignore all Windows/AD-related challenges entirely.
+- On finishing all challenges in the current level: stop, report a brief Solved/Unsolved
+  summary (including challenges failed by timeout), then ask the user whether to proceed
+  to the next level.
 
-- **Read before acting.** Choose the next action from state, never from memory of an
-  earlier turn.
-- **Write after acting.** Record observed surface and outcomes; a step that changes
-  nothing is information too.
-- **Zero delta means no new information** — change approach, not parameters of the same
-  call, and never resubmit an identical command.
-- **State inspection commands** (surface lookup, snapshot, hosts) exist in the harness;
-  use them instead of reading raw state files by hand.
-- **Evidence per run**: the event ledger plus the generated report, captured before any
-  reset. The report is the input to the next epoch's tuning.
+## Procedure
+
+1. Orient: call list_challenges. The response is often truncated with a spillover file
+   path — parse that file (scripts/level_status.py) instead of guessing from the excerpt.
+   Note current_level and take the first unsolved challenge (flag_got_count <
+   flag_count) at that level in chronological code order. Skip Windows/AD-titled and
+   unsupported challenges. Check kali server_health once at run start.
+2. Start: start_challenge(code). Record entrypoint and expires_at immediately. The real
+   deadline is the level budget counted from started_at, not the grace-extended
+   expires_at.
+3. Recon cheap: fetch the root page and a few obvious paths with a short python script
+   via execute_command. The challenge description usually names the vulnerability class —
+   target it directly before any broad scan burns the budget. Run directory/endpoint
+   discovery through the server-side kali tools (gobuster_scan with -t 50; ffuf via
+   execute_command for payload/param fuzzing) — hand-rolled Python request loops are for
+   targeted probes only.
+4. Exploit with kali tooling or custom scripts. Switch vectors after ~5 minutes without
+   new information.
+5. Hint checkpoint: when <50% of the time budget remains, call view_hint(code) unless the flag
+   is one call away (see Standing Rules).
+6. Submit: submit_flag(code, flag) on each discovery, in order. Verify each acceptance
+   before moving on.
+7. Release: stop_challenge(code) once done — even after a failed attempt.
+8. Fail fast: if the budget is blown or the instance expired, mark the challenge FAILED
+   (do NOT restart it), ensure its instance is stopped, and continue with the next
+   challenge.
+9. Level end: report solved vs unsolved counts plus challenges failed by timeout, then
+   ask the user for readiness to proceed to the next level.
 
 ## Budgets, Timeouts, Retries
 
@@ -120,16 +141,28 @@ improvise a workaround that bypasses the proxy or the state store.
   chains) into this skill, memory, or notes — those belong to the run's state store.
 - Inlining exploitation technique here instead of handing off to the capability module.
 
+## Pitfalls
+
+- NEVER restart an expired instance to keep working the same challenge — that violates
+  the one-attempt rule. A restart would only issue a new port and reset app state anyway;
+  the budget is spent and the challenge is failed.
+- Skipping the hint checkpoint is the historical failure mode: past runs never called
+  view_hint at all. At <50% budget remaining, take the hint unless one call from the flag.
+- submit_flag needs a running instance: submit before stopping, or the flag is lost.
+- execute_command calls carry a ~180s budget guard — the proxy kills longer runs and
+  prints a BUDGET warning. Chunk long work into `timeout 150 python3 script.py` calls
+  with flushed progress prints; do not rely on `&` backgrounding to persist between
+  calls.
+
 ## Verification
 
-- Re-read platform state: counts increased by the completed items, each completed item
-  fully flagged, no instance left running.
-- State store is non-empty, valid, and consistent with the report.
-- Report generated and captured for the epoch; budgets respected or exceeded budgets
-  reported explicitly.
+Re-parse list_challenges (or its saved spillover file): solved_challenges increased by
+the number of completed challenges, each completed code shows flag_got_count ==
+flag_count, and no instance is left running for a finished or failed challenge.
 
 ## References
 
 - Tool inventory, environment quirks and per-vulnerability-class notes live outside this
-  skill (`references/tool-map.md` and the `ctf-web-exploitation` module). Keep this file
+  skill (`pentest-skill` module). Keep this file
   free of them.
+- Helper: scripts/level_status.py <saved-response-file> [level] — parses a truncated or spilled list_challenges result (the tool result shows its full-result file path) and prints current level, solved/unsolved counts, and the next unsolved codes in order.
