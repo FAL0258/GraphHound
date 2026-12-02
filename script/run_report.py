@@ -42,7 +42,7 @@ def main() -> int:
     parser.add_argument("--tail", type=int, default=15)
     parser.add_argument(
         "--fail-on",
-        choices=["duplicates", "blocked", "errors", "timeouts"],
+        choices=["duplicates", "blocked", "errors", "timeouts", "budget"],
         action="append",
         default=[],
         help="return 1 if any such event exists",
@@ -74,7 +74,8 @@ def main() -> int:
 
     print(f"run events: {path}  ({len(events)} records)")
     print(f"  ingest={kinds.get('ingest', 0)} duplicate={kinds.get('duplicate', 0)} "
-          f"blocked={kinds.get('blocked', 0)} timeout={kinds.get('timeout', 0)}")
+          f"blocked={kinds.get('blocked', 0)} timeout={kinds.get('timeout', 0)} "
+          f"budget={kinds.get('budget', 0)}")
     elapsed = [
         float(event.get("elapsed_s") or 0)
         for event in events
@@ -160,6 +161,8 @@ def main() -> int:
         failures += sum(bucket["errors"] for bucket in tools.values())
     if "timeouts" in args.fail_on:
         failures += kinds.get("timeout", 0)
+    if "budget" in args.fail_on:
+        failures += kinds.get("budget", 0)
     if failures:
         print(f"\nGATE FAILED: {failures} disallowed event(s)")
         return 1

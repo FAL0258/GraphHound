@@ -40,6 +40,7 @@ from fastapi.responses import JSONResponse, Response, StreamingResponse
 from starlette.background import BackgroundTask
 
 from agent.core import config
+from agent.core.budget import audit_command
 from agent.core.graph import AssetGraph
 from agent.core.mcp_sse import MCPSSEClient, MCPSSEError
 from agent.core.safety import DEFAULT_VALIDATOR, ScopeViolationError
@@ -267,7 +268,10 @@ def _result_text(result: Any) -> str:
 
 
 def _build_summary_block(
-    parsed: Mapping[str, Any], delta: Mapping[str, Any], include_excerpt: bool = True
+    parsed: Mapping[str, Any],
+    delta: Mapping[str, Any],
+    include_excerpt: bool = True,
+    budget_note: str = "",
 ) -> str:
     """Compact, budget-bounded block appended to the MCP tool result."""
     status = "ok" if parsed.get("ok") else "error"
@@ -281,6 +285,9 @@ def _build_summary_block(
         lines.append(f"ALERT: {str(parsed['alert'])[:300]}")
 
     lines.append(str(delta.get("markdown", "")))
+
+    if budget_note:
+        lines.append(f"⚠ BUDGET: {budget_note}")
 
     if include_excerpt and parsed.get("excerpt"):
         excerpt = str(parsed["excerpt"]).strip()
@@ -649,8 +656,33 @@ def create_app(
         dedupe = path.startswith(("/api/tools/", "/mcp/tools/"))
         target = _first_target(payload or {}) or tool_name
 
+        budget_note = ""
         if is_write and payload is not None:
             command_value = payload.get("command") or payload.get("cmd")
+            if isinstance(command_value, str):
+                budget = audit_command(command_value)
+                if budget.violations and config.BUDGET_ENFORCE:
+                    message = "RoE rejection (budget): " + budget.violation_text()
+                    logger.warning("budget blocked %s: %s", path, message)
+                    _log_event(
+                        "budget",
+                        tool_name,
+                        str(target),
+                        source="rest",
+                        path=path,
+                        command=command_value[:160],
+                        reason=message[:300],
+                    )
+                    return JSONResponse(
+                        status_code=403,
+                        content={
+                            "error": message,
+                            "budget_violation": True,
+                            "tool": tool_name,
+                            "max_shell_timeout": config.MAX_SHELL_TIMEOUT,
+                        },
+                    )
+                budget_note = budget.warning_text()
             try:
                 if is_generic_command and isinstance(command_value, str):
                     DEFAULT_VALIDATOR.validate_shell_payload(command_value)
@@ -827,6 +859,7 @@ def create_app(
                     new_edges=counts.get("new_edges", 0),
                     hint_nodes=parsed.get("hint_nodes", 0),
                     script_files=parsed.get("script_files", 0),
+                    budget_warning=budget_note,
                     elapsed_s=elapsed,
                     delta_chars=len(str(delta.get("markdown", ""))),
                 )
@@ -839,7 +872,9 @@ def create_app(
         )
         # The REST reply carries the full stdout, so repeating a head/tail excerpt
         # in the delta would only burn tokens. Keep it only for opaque envelopes.
-        summary = _build_summary_block(parsed, delta, include_excerpt=not has_text_field)
+        summary = _build_summary_block(
+            parsed, delta, include_excerpt=not has_text_field, budget_note=budget_note
+        )
         return JSONResponse(
             status_code=upstream.status_code,
             content=_append_rest_summary(data, summary),

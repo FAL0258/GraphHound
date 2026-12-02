@@ -109,7 +109,18 @@ cd ~/GraphHound && source .venv/bin/activate && python -m agent.core.roe_proxy
 hermes
 ```
 
-### 6. Run telemetry (Stage 3 evidence)
+### 6. Per-call budget gate
+
+`agent/core/budget.py` audits each command before forwarding:
+
+* `timeout N > 240` → refused (`403 budget_violation`), because the proxy returns at 270s
+  and the call can never produce a result;
+* a referenced script whose `deadline = time.time() + N` plus HTTP probe timeouts exceeds
+  180s → allowed, but the tool result carries a `⚠ BUDGET:` advisory.
+
+Set `GRAPHOUND_ENFORCE_BUDGET=0` to downgrade refusals to warnings.
+
+### 7. Run telemetry (Stage 3 evidence)
 
 ```bash
 # one JSON line per guarded call: ingest / duplicate / blocked
@@ -125,7 +136,7 @@ scanner output. `run_report.py` prints the parser mix, fallback share and the
 top zero-yield commands — the three signals that decide whether to touch
 `tools/parsers.py` or `scout_sop.md`.
 
-### 7. Verify before scanning
+### 8. Verify before scanning
 
 ```bash
 cd ~/GraphHound && ./script/verify_lab.sh   # expect: failed: 0

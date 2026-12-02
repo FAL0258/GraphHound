@@ -94,6 +94,11 @@ out, `timeout N` must be **≤ 240** (above 270 the call can never succeed). A
 `pending` result is not a failure — poll again with a different command line (the
 duplicate gate keys on the exact argv).
 
+This is enforced, not just advised: `timeout N > 240` is refused pre-flight
+(`budget_violation`), and a script whose own deadline + probe timeouts exceed
+180s gets a `⚠ BUDGET:` line in the tool result. Disable with
+`GRAPHOUND_ENFORCE_BUDGET=0`.
+
 ## 3. Bounded scanner invocations
 
 | Goal | Command shape |

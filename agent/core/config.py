@@ -168,6 +168,20 @@ MAX_PACKET_RATE: Final[int] = 1000
 SAFE_NMAP_ARGS: Final[tuple[str, ...]] = ("-sV", "-Pn", "-T4", "--top-ports", "1000")
 
 # ---------------------------------------------------------------------------
+# Per-call budget (see agent/core/budget.py and scout_sop.md §2c)
+# ---------------------------------------------------------------------------
+#: Largest shell ``timeout N`` accepted; above this a call cannot beat the proxy.
+MAX_SHELL_TIMEOUT: Final[int] = 240
+#: Advisory ceiling for a script's own polling deadline.
+MAX_SCRIPT_DEADLINE: Final[int] = 180
+#: Advisory ceiling for a single HTTP probe timeout inside a script.
+MAX_PROBE_TIMEOUT: Final[int] = 10
+#: When true, budget violations are refused pre-flight instead of burning a call.
+BUDGET_ENFORCE: Final[bool] = os.environ.get(
+    "GRAPHOUND_ENFORCE_BUDGET", "1"
+).strip().lower() not in {"0", "false", "no", "off"}
+
+# ---------------------------------------------------------------------------
 # Pre-parsed network objects (cheap, import once)
 # ---------------------------------------------------------------------------
 ALLOWED_NETWORKS: Final[tuple[ipaddress.IPv4Network | ipaddress.IPv6Network, ...]] = tuple(
