@@ -90,9 +90,27 @@ def main() -> int:
         if total_parsed:
             print(f"  fallback share: {100 * fallback / total_parsed:.1f}% "
                   f"({fallback}/{total_parsed} calls had no specialised parser)")
+    ingests = [event for event in events if event.get("event") == "ingest"]
+    productive = [event for event in ingests if event.get("new_nodes")]
+    interpreter_calls = [
+        event for event in ingests
+        if str(event.get("tool") or "") in {"python", "python3", "bash", "sh", "zsh", "perl", "ruby", "php"}
+    ]
+    with_script = [event for event in interpreter_calls if event.get("script_files")]
+    if ingests:
+        print(f"  yield rate: {100 * len(productive) / len(ingests):.0f}% "
+              f"({len(productive)}/{len(ingests)} calls produced graph nodes)")
+    if interpreter_calls:
+        print(f"  script coverage: {len(with_script)}/{len(interpreter_calls)} interpreter calls "
+              "had their script inspected")
+    failed = [event for event in ingests if event.get("ok") is False]
+    if failed:
+        print(f"  failed calls: {len(failed)}")
+        for event in failed[:3]:
+            print(f"    {str(event.get('command') or event.get('tool'))[:70]}"
+                  f"  -> {str(event.get('excerpt') or '')[:90].replace(chr(10), ' ')}")
     zero_yield = [
-        event for event in events
-        if event.get("event") == "ingest" and not event.get("new_nodes")
+        event for event in ingests if not event.get("new_nodes")
     ]
     if zero_yield:
         print(f"  zero-yield calls: {len(zero_yield)}")

@@ -430,3 +430,42 @@ def test_hints_ignore_out_of_scope_urls():
     assert result["entities"] == [] or all(
         "127.0.0.1" not in entity and "nmap.org" not in entity for entity in result["entities"]
     )
+
+
+def test_generic_parser_extracts_ports_and_url_status():
+    g = AssetGraph()
+    g.add_host("192.168.87.20")
+    out = (
+        "[+] 22/tcp open ssh\n"
+        "[+] port 80 open\n"
+        "probe http://192.168.87.20:8080/admin -> 403 forbidden\n"
+    )
+    result = parse_tool_output(
+        "python3",
+        command="python3 /home/kali/apex015_tcp.py",
+        stdout=out,
+        exit_code=0,
+        graph=g,
+        target="192.168.87.20",
+    )
+    assert result["parser"] == "generic"
+    assert "port:192.168.87.20:22:tcp" in result["entities"]
+    assert "port:192.168.87.20:80:tcp" in result["entities"]
+    assert "endpoint:http://192.168.87.20:8080/admin" in result["entities"]
+    admin = g.graph.nodes["endpoint:http://192.168.87.20:8080/admin"]
+    assert admin["status_code"] == 403
+
+
+def test_generic_parser_needs_a_host_to_attach_ports():
+    g = AssetGraph()
+    result = parse_tool_output(
+        "python3",
+        command="python3 x.py",
+        stdout="22/tcp open ssh\n",
+        exit_code=0,
+        graph=g,
+        target="python3",
+    )
+    # no host context and no URL -> nothing guessed
+    assert result["parser"] == "fallback"
+    assert result["entities"] == []

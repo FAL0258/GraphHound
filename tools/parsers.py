@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import ipaddress
 import json
 import os
 import re
@@ -1251,6 +1252,102 @@ def _target_url(target: Optional[str], command: Optional[str]) -> Optional[str]:
     return None
 
 
+#: Port lines emitted by ad-hoc python/bash scanners.
+_GENERIC_PORT_PATTERNS = (
+    re.compile(r"\b(?P<port>\d{1,5})/(?:tcp|udp)\s+open\b", re.IGNORECASE),
+    re.compile(r"\bport\s+(?P<port>\d{1,5})\b[^\n]{0,24}\bopen\b", re.IGNORECASE),
+    re.compile(r"\bOPEN\b[^\n\d]{0,12}(?P<port>\d{1,5})\b"),
+    re.compile(r'"port"\s*:\s*(?P<port>\d{1,5})'),
+)
+_GENERIC_STATUS_TAIL_RE = re.compile(
+    r"^[^\n\d]{0,24}?\b(?P<status>200|201|204|301|302|307|400|401|403|404|405|500|502|503)\b"
+)
+
+
+def _resolve_hint_host(graph: AssetGraph, target: Optional[str]) -> Optional[str]:
+    """Best host to attach ports to: the explicit target, else the sole Host node."""
+    text = str(target or "").strip()
+    if text:
+        parsed = urlparse(text if "://" in text else f"//{text}")
+        host = parsed.hostname
+        if host:
+            try:
+                ip = ipaddress.ip_address(host)
+                if any(ip in net for net in config.ALLOWED_NETWORKS):
+                    return str(ip)
+            except ValueError:
+                pass
+    hosts = [
+        node_id.split(":", 1)[1]
+        for node_id, data in graph.graph.nodes(data=True)
+        if data.get("node_type") == "Host"
+    ]
+    return hosts[0] if len(hosts) == 1 else None
+
+
+def parse_generic_output(
+    raw_text: str, graph: AssetGraph, target: Optional[str] = None
+) -> Dict[str, Any]:
+    """Best-effort extraction from arbitrary script output (python/bash scanners).
+
+    The dominant workflow runs custom scripts, so this catches the two things they
+    reliably print: open ports and URL→status pairs. Only in-scope targets are
+    registered, and anything ambiguous is ignored rather than guessed.
+    """
+    text = strip_ansi(raw_text or "")
+    ports_added: List[str] = []
+    endpoints_added: List[str] = []
+    host = _resolve_hint_host(graph, target)
+
+    if host and text:
+        seen_ports: set = set()
+        for pattern in _GENERIC_PORT_PATTERNS:
+            for match in pattern.finditer(text):
+                port = int(match.group("port"))
+                if not 1 <= port <= 65535 or port in seen_ports:
+                    continue
+                seen_ports.add(port)
+                try:
+                    ports_added.append(graph.add_port(ip=host, port=port, proto="tcp"))
+                except ScopeViolationError:
+                    continue
+
+    for match in _URL_HINT_RE.finditer(text):
+        url = match.group(0).rstrip(".,;)\'\"")
+        parsed = urlparse(url)
+        if not parsed.hostname:
+            continue
+        try:  # documentation links / WAN hosts are not attack surface
+            DEFAULT_VALIDATOR.validate_host(parsed.hostname)
+        except ScopeViolationError:
+            continue
+        # Status, when present, trails the URL ("... -> 403", " [200]").
+        tail_match = _GENERIC_STATUS_TAIL_RE.search(text[match.end() : match.end() + 40])
+        status = int(tail_match.group("status")) if tail_match else None
+        try:
+            endpoints_added.append(
+                graph.add_endpoint(
+                    webapp_url=f"{parsed.scheme}://{parsed.netloc}",
+                    path=parsed.path or "/",
+                    status_code=status,
+                    source_tool="generic",
+                )
+            )
+            graph.add_webapp(
+                ip=parsed.hostname,
+                port=parsed.port or (443 if parsed.scheme == "https" else 80),
+                scheme=parsed.scheme or "http",
+            )
+        except ScopeViolationError:
+            continue
+
+    return {
+        "parser": "generic",
+        "ports_added": ports_added,
+        "endpoints_added": endpoints_added,
+    }
+
+
 def parse_tool_output(
     tool_name: str,
     command: str = "",
@@ -1360,7 +1457,12 @@ def parse_tool_output(
             payload = parse_nuclei_output(stdout or "", graph)
             parser_name = "nuclei"
         else:
-            parser_name = "fallback"
+            generic = parse_generic_output(stdout or "", graph, target=target)
+            if generic["ports_added"] or generic["endpoints_added"]:
+                payload = generic
+                parser_name = "generic"
+            else:
+                parser_name = "fallback"
     except Exception as exc:  # noqa: BLE001 - parsers must never break a tool call
         error = f"{type(exc).__name__}: {exc}"
         parser_name = "fallback"
