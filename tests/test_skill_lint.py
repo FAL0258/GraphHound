@@ -1,0 +1,102 @@
+"""The workflow-skill linter must reject specifics and demand structure."""
+
+from pathlib import Path
+
+import pytest
+
+import importlib.util
+
+SPEC = importlib.util.spec_from_file_location(
+    "skill_lint", Path(__file__).resolve().parents[1] / "script" / "skill_lint.py"
+)
+skill_lint = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(skill_lint)
+
+
+def write(tmp_path: Path, body: str, name: str = "SKILL.md") -> Path:
+    path = tmp_path / name
+    path.write_text(body, encoding="utf-8")
+    return path
+
+
+MINIMAL_OK = """# Workflow
+
+## When to Use
+x
+## Prerequisites
+x
+## Lifecycle
+x
+## State
+x
+## Budgets
+x
+## Failure and Escalation
+x
+## Anti-patterns
+x
+## Verification
+x
+"""
+
+
+def test_clean_skill_passes(tmp_path, capsys):
+    errors, warnings = skill_lint.lint_file(write(tmp_path, MINIMAL_OK), strict=False)
+    assert (errors, warnings) == (0, 0)
+
+
+@pytest.mark.parametrize(
+    "line,rule",
+    [
+        ("target is 10.0.0.5", "ipv4"),
+        ("see https://example.test/x", "url"),
+        ("connect to app:8080", "host_port"),
+        ("write it under /home/user/x.py", "abs_path"),
+        ("Authorization: Bearer abcdef123456", "credential"),
+        ("exploit CVE-2021-41773", "cve"),
+        ("host is range.internal", "domain"),
+    ],
+)
+def test_specifics_are_rejected(tmp_path, capsys, line, rule):
+    errors, _ = skill_lint.lint_file(write(tmp_path, MINIMAL_OK + line + "\n"), strict=False)
+    out = capsys.readouterr().out
+    assert errors >= 1
+    assert rule in out
+
+
+def test_offensive_recipe_is_a_warning(tmp_path, capsys):
+    errors, warnings = skill_lint.lint_file(
+        write(tmp_path, MINIMAL_OK + "use php://filter and a reverse shell\n"), strict=False
+    )
+    out = capsys.readouterr().out
+    assert errors == 0 and warnings >= 2
+    assert "recipe" in out
+
+
+def test_strict_promotes_warnings(tmp_path, capsys):
+    errors, _ = skill_lint.lint_file(
+        write(tmp_path, MINIMAL_OK + "sqlmap_scan is available\n"), strict=True
+    )
+    assert errors >= 1
+
+
+def test_missing_sections_are_errors(tmp_path, capsys):
+    errors, _ = skill_lint.lint_file(write(tmp_path, "# Workflow\n\n## When to Use\nx\n"), strict=False)
+    out = capsys.readouterr().out
+    assert errors >= 5
+    assert "missing required section" in out
+
+
+def test_reference_files_skip_structure_checks(tmp_path):
+    errors, _ = skill_lint.lint_file(
+        write(tmp_path, "# Notes\n\n10.0.0.5 and /home/kali/x.py\n", name="notes.md"),
+        strict=False,
+    )
+    assert errors == 2  # two content errors, zero structural ones
+
+
+def test_lint_allow_marker_exempts_a_line(tmp_path):
+    errors, _ = skill_lint.lint_file(
+        write(tmp_path, MINIMAL_OK + "10.0.0.5  <!-- lint:allow -->\n"), strict=False
+    )
+    assert errors == 0
