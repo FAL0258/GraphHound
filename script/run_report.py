@@ -18,7 +18,12 @@ from collections import Counter, defaultdict
 from pathlib import Path
 from typing import Any, Dict, List
 
-DEFAULT_PATH = Path(__file__).resolve().parents[1] / "data" / "run_events.jsonl"
+REPO_ROOT = Path(__file__).resolve().parents[1]
+# Allow "python script/run_report.py" to import the project packages.
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+DEFAULT_PATH = REPO_ROOT / "data" / "run_events.jsonl"
 
 
 def load(path: Path) -> List[Dict[str, Any]]:
