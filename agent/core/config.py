@@ -17,6 +17,7 @@ from typing import Final
 # ---------------------------------------------------------------------------
 # Paths
 # ---------------------------------------------------------------------------
+PROJECT_VERSION: Final[str] = "0.1.0"
 PROJECT_ROOT: Final[Path] = Path(__file__).resolve().parents[2]
 DATA_DIR: Final[Path] = PROJECT_ROOT / "data"
 ASSET_GRAPH_PATH: Final[Path] = DATA_DIR / "asset_graph.json"

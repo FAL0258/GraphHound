@@ -474,7 +474,7 @@ def create_app(
     explicit transport.
     """
     upstream_base = (upstream_url or UPSTREAM_BASE_URL).rstrip("/")
-    app = FastAPI(title="GraphHound RoE Proxy", version="0.3.0")
+    app = FastAPI(title="GraphHound RoE Proxy", version=config.PROJECT_VERSION)
     app.state.upstream_transport = upstream_transport
     app.state.upstream_url = upstream_base
     app.state.graph_path = str(graph_path or config.ASSET_GRAPH_PATH)

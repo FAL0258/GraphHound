@@ -65,3 +65,16 @@ def test_top_k_budgets_are_bounded():
     assert config.MAX_DELTA_MARKDOWN_CHARS <= 2000
     assert config.MAX_TIMING_TEMPLATE == 4
     assert config.MAX_PACKET_RATE == 1000
+
+
+def test_project_version_has_a_single_source():
+    import tomllib
+
+    from agent.core import config
+    from agent.core.roe_proxy import create_app
+
+    pyproject = tomllib.loads(
+        (config.PROJECT_ROOT / "pyproject.toml").read_text(encoding="utf-8")
+    )
+    assert config.PROJECT_VERSION == pyproject["project"]["version"]
+    assert create_app(graph_path="/tmp/g.json").version == config.PROJECT_VERSION

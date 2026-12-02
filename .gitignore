@@ -233,3 +233,11 @@ data/*.jsonl
 data/logs/
 data/*.tmp
 !data/.gitkeep
+
+# Editor/swap artefacts
+*.swp
+*.swo
+*~
+
+# Hermes runtime secrets stay local (skills remain tracked)
+.hermes/config.yaml
