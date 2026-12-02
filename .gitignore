@@ -219,9 +219,10 @@ __marimo__/
 # Streamlit
 .streamlit/secrets.toml
 
-.hermes
 mcp-kali-server
 hunxiang
+
+ctf_progress.json
 
 # ---------------------------------------------------------------------------
 # GraphHound runtime state (regenerated every run; wiped by reset-run.sh)
