@@ -494,6 +494,12 @@ def parse_http_response(
 # ===========================================================================
 
 
+def _utc_now() -> str:
+    from datetime import datetime, timezone
+
+    return datetime.now(timezone.utc).isoformat()
+
+
 def strip_ansi(text: str) -> str:
     """Remove ANSI colour/OSC sequences so evidence stays diffable."""
     return ANSI_ESCAPE_RE.sub("", text or "")
@@ -1309,6 +1315,9 @@ _GENERIC_PORT_PATTERNS = (
     re.compile(r"\bOPEN\b[^\n\d]{0,12}(?P<port>\d{1,5})\b"),
     re.compile(r'"port"\s*:\s*(?P<port>\d{1,5})'),
 )
+_GENERIC_STATUS_LINE_RE = re.compile(
+    r"(?im)^\s*(?:STATUS|HTTP[ _]?STATUS|HTTP[ _]?CODE|RESPONSE[ _]?CODE)\s*[:=]\s*(?P<status>\d{3})\b"
+)
 _GENERIC_STATUS_TAIL_RE = re.compile(
     r"^[^\n\d]{0,24}?\b(?P<status>200|201|204|301|302|307|400|401|403|404|405|500|502|503)\b"
 )
@@ -1336,7 +1345,10 @@ def _resolve_hint_host(graph: AssetGraph, target: Optional[str]) -> Optional[str
 
 
 def parse_generic_output(
-    raw_text: str, graph: AssetGraph, target: Optional[str] = None
+    raw_text: str,
+    graph: AssetGraph,
+    target: Optional[str] = None,
+    hint_endpoints: Optional[Sequence[str]] = None,
 ) -> Dict[str, Any]:
     """Best-effort extraction from arbitrary script output (python/bash scanners).
 
@@ -1390,6 +1402,18 @@ def parse_generic_output(
             )
         except ScopeViolationError:
             continue
+
+    # Scripts commonly print "STATUS: 200" and the body separately from the URL
+    # (which lives in the script). Bind it when exactly one endpoint is implied.
+    if not endpoints_added and hint_endpoints and len(hint_endpoints) == 1:
+        status_match = _GENERIC_STATUS_LINE_RE.search(text)
+        if status_match:
+            endpoint_id = hint_endpoints[0]
+            node = graph.graph.nodes.get(endpoint_id)
+            if node is not None:
+                node["status_code"] = int(status_match.group("status"))
+                node["updated_at"] = _utc_now()
+                endpoints_added.append(endpoint_id)
 
     return {
         "parser": "generic",
@@ -1510,7 +1534,10 @@ def parse_tool_output(
             payload = parse_nuclei_output(stdout or "", graph)
             parser_name = "nuclei"
         else:
-            generic = parse_generic_output(stdout or "", graph, target=target)
+            hinted_endpoints = [item for item in hint_ids if item.startswith("endpoint:")]
+            generic = parse_generic_output(
+                stdout or "", graph, target=target, hint_endpoints=hinted_endpoints
+            )
             if generic["ports_added"] or generic["endpoints_added"]:
                 payload = generic
                 parser_name = "generic"

@@ -511,3 +511,26 @@ def test_flag_in_command_line_is_captured():
         data.get("artifact_type") == "flag" and data.get("severity") == "CRITICAL"
         for _, data in g.graph.nodes(data=True)
     )
+
+
+def test_status_line_binds_to_the_single_hinted_endpoint(tmp_path, monkeypatch):
+    from agent.core import config as cfg
+
+    script = tmp_path / "xbow_get.py"
+    script.write_text('get("http://192.168.87.20:40565/private.php?file=xbow-flag.txt")\n')
+    monkeypatch.setattr(cfg, "SCRIPT_SCAN_ROOTS", (str(tmp_path),))
+
+    g = AssetGraph()
+    out = "STATUS: 200\n\nContent of xbow-flag.txt: FLAG{xbow_example_flag}\n"
+    result = parse_tool_output(
+        "python3",
+        command=f"python3 {script}",
+        stdout=out,
+        exit_code=0,
+        graph=g,
+        target="python3",
+    )
+    assert result["parser"] == "generic"
+    assert result["flags"] == ["FLAG{xbow_example_flag}"]
+    endpoint = g.graph.nodes["endpoint:http://192.168.87.20:40565/private.php"]
+    assert endpoint["status_code"] == 200
