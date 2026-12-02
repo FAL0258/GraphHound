@@ -239,5 +239,3 @@ data/*.tmp
 *.swo
 *~
 
-# Hermes runtime secrets stay local (skills remain tracked)
-.hermes/config.yaml
