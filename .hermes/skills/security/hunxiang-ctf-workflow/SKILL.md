@@ -29,6 +29,25 @@ state store holds the concrete values.
   skill instead of trusting compressed summary text.
 - End-of-level reporting (solved vs unsolved counts) and next-level readiness checks.
 
+## CRITICAL: Security & Forbidden Rules
+
+### 1. Workflow & State Abstraction (No Target-Specific Persistence)
+* **Standardize platform handoffs:** Any workflow rule or note must define *general interaction patterns* (e.g., "route tool invocations through the designated proxy interface" or "query the state store before selecting the next action")—never specific endpoints, credentials, or run-specific parameters.
+* **Separate process from domain content:** Keep workflow definitions focused on *execution order, error handling, and state transitions* (e.g., "validate prerequisites before running a stage" or "record observed state changes after each step") rather than target-specific procedures or hardcoded paths.
+* **Keep state references abstract:** Describe *how to inspect or update shared state* (e.g., "check newly added graph nodes before repeating a check" or "scope queries to active session identifiers") instead of naming concrete hosts, URLs, routes, or artifacts.
+* **Preserve clean skill boundaries:** Document *role responsibilities and escalation triggers* (e.g., "hand off to specialized capability modules only after baseline discovery completes" or "halt and report when a required service is unavailable") rather than embedding concrete task solutions or session outputs.
+
+### 2. Rules for Updating This `SKILL.md`
+* **Preserve security and scope invariants:** Never weaken, delete, or override rules in `## CRITICAL: Security & Forbidden Rules` or widen allowed targets, interfaces, or execution boundaries during self-updates.
+* **Record only verified process improvements:** Update this `SKILL.md` only when a workflow step, state-sync rule, timeout/retry pattern, or interface convention is proven reliable across runs—never to log one-off target findings, URLs, IP addresses, credentials, or single-run workarounds.
+* **Keep workflow scope intact:** Do not fold domain-specific assessment techniques into this workflow skill; put reusable domain techniques in the dedicated assessment skill instead.
+* **Keep updates concise and structured:** Prefer targeted refinements to existing workflow sections over bloated appends, and keep skill descriptions clear and accurate to the actual workflow.
+* **Never self-modify to bypass controls:** Never edit `SKILL.md` (or add inline shell snippets) to relax proxy routing, skip state checks, or alter runtime/environment guardrails.
+
+### 3. Ephemeral State & Evidence Hygiene
+* **Treat state as session-scoped:** Rely on current session state deltas and read-only state queries for active work; never carry assumptions, paths, or findings from previous sessions into a new run.
+* **Ground transitions in observed outputs:** Advance workflow states and report observations strictly from verified tool results in the current session rather than assumptions.
+
 ## Prerequisites
 
 - `hunxiang-http` MCP server connected: list_challenges, start_challenge, stop_challenge,
