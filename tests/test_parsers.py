@@ -370,3 +370,63 @@ def test_dispatcher_auto_detects_ffuf_output_format():
     )
     assert json_run["parser"] == "ffuf_json"
     assert "endpoint:http://172.16.0.10:8080/admin" in json_run["entities"]
+
+
+def test_gobuster_vhost_and_no_paren_formats():
+    g = AssetGraph()
+    vhost = parse_gobuster_text(
+        "Found: admin.example Status: 200 [Size: 123]\nFound: api.example Status: 401\n",
+        "http://192.168.87.20:46411/",
+        g,
+    )
+    assert "service:http://admin.example:46411" in vhost["vhosts_added"]
+    assert "service:http://api.example:46411" in vhost["vhosts_added"]
+
+    plain = parse_gobuster_text(
+        "/admin Status: 403 [Size: 199]\n", "http://192.168.87.20:46411/", g
+    )
+    assert plain["endpoints_added"] == ["endpoint:http://192.168.87.20:46411/admin"]
+
+
+def test_hints_from_output_and_script_source(tmp_path, monkeypatch):
+    from agent.core import config as cfg
+    from tools.parsers import ingest_script_hints
+
+    script = tmp_path / "find_shellshock.py"
+    script.write_text("TARGET = 'http://192.168.87.20:46411/cgi-bin/test.sh'\n")
+    monkeypatch.setattr(cfg, "SCRIPT_SCAN_ROOTS", (str(tmp_path),))
+
+    g = AssetGraph()
+    result = parse_tool_output(
+        "python3",
+        command=f"python3 {script}",
+        stdout="no url here\n",
+        exit_code=0,
+        graph=g,
+        target="python3",
+    )
+    assert result["parser"] == "fallback"
+    assert result["script_files"] == 1
+    assert "endpoint:http://192.168.87.20:46411/cgi-bin/test.sh" in result["entities"]
+    assert result["hint_nodes"] >= 4
+
+    # output-only hint (script outside approved roots)
+    ids, scanned = ingest_script_hints(
+        g, f"python3 {script}", roots=("/home/kali/GraphHound",)
+    )
+    assert scanned == 0 and ids == []
+
+
+def test_hints_ignore_out_of_scope_urls():
+    g = AssetGraph()
+    result = parse_tool_output(
+        "python3",
+        command="python3 x.py",
+        stdout="see http://127.0.0.1:8000/ and https://nmap.org/book\n",
+        exit_code=0,
+        graph=g,
+        target="python3",
+    )
+    assert result["entities"] == [] or all(
+        "127.0.0.1" not in entity and "nmap.org" not in entity for entity in result["entities"]
+    )

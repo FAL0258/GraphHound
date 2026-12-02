@@ -150,6 +150,12 @@ FRONTIER_TOP_K: Final[int] = 10
 MAX_DELTA_MARKDOWN_CHARS: Final[int] = 1500
 #: Hard cap for the fallback diagnostic excerpt (Phase 4).
 MAX_DIAGNOSTIC_CHARS: Final[int] = 1500
+#: How much tool output is scanned for target hints (URLs / host:port).
+HINT_SCAN_MAX_CHARS: Final[int] = 20000
+#: Directories the proxy may read to inspect interpreter scripts (read-only).
+SCRIPT_SCAN_ROOTS: Final[tuple[str, ...]] = ("/home/kali",)
+#: Max bytes read from a script when extracting target hints.
+SCRIPT_SCAN_MAX_BYTES: Final[int] = 65536
 
 # ---------------------------------------------------------------------------
 # Command-hygiene thresholds
