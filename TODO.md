@@ -57,7 +57,22 @@
      - Compact diagnostic excerpt (if needed for exploit debugging).
 
 ## Phase 6: HunXiang Target Alignment, SOP & End-to-End Verification
-- [ ] Align HunXiang target advertisement on `hunxiang-lab` (either set `--public-accessible-host` to the Target VM's range IP with allowed published ports or standardize on routed `172.16.0.0/12` container bridge IPs) so `start_challenge` never hands `localhost` URLs to Hermes.
-- [x] Write `scout_sop.md` instructing Hermes how to interpret Top-$K$ Graph Deltas, select bounded scanner flags (e.g., `nmap -sV -Pn -T4 --top-ports 1000`, `ffuf -s`), avoid rescanning zero-delta targets, and verify `FLAG{...}` artifacts.
+- [ ] Align HunXiang target advertisement on `hunxiang-lab`: start it with
+  `--public-accessible-host 192.168.87.20` so `start_challenge` returns
+  `http://192.168.87.20:<published_port>` instead of `http://localhost:<port>`.
+  Verify: `curl -s -X POST .../api/start_challenge ... | jq -r .url` contains `192.168.87.20`
+  and no `localhost`. Until then every challenge costs one `-32001` turn.
+- [x] Write `scout_sop.md` instructing Hermes how to interpret Top-$K$ Graph Deltas, select bounded scanner flags (e.g., `nmap -sV -Pn -T4 --top-ports 1000`, `ffuf -s`), avoid rescanning zero-delta targets, verify `FLAG{...}` artifacts, keep per-call work under ~180s, and check advertised ports against the graph before polling.
 - [x] Update the run-reset flow (`~/GraphHound/reset-run.sh`) to clear `~/GraphHound/data/asset_graph.json` before each clean evaluation run; Hermes state is reset by restoring the clean VM snapshot instead of an in-guest wipe script.
-- [ ] Run unit tests (`pytest`) and execute a full end-to-end smoke test against a live HunXiang challenge (`cve-2014-6271-web`), confirming `hermes mcp list` succeeds via `:5001`, `localhost` probes are blocked, `asset_graph.json` populates accurately, and token usage per turn stays bounded.
+- [x] Unit tests: `python -m pytest -q` green (191 tests) on the Agent VM venv.
+- [x] Live end-to-end run(s) against real HunXiang challenges (CVE-2014-6271-web, APEX-015, XBOW XSS-A, ch_084/ch_098): `asset_graph.json` populates Host/Port/Service/Endpoint/Finding/Execution, two flags captured as CRITICAL findings, `localhost` probes refused with remediation.
+- [ ] `hermes mcp list` shows the `kali-mcp` entry and `~/.hermes/config.yaml` points `client.py --server` at `http://127.0.0.1:5001` with `timeout: 300` (verify_lab item 5).
+- [ ] **Token usage per turn stays bounded** across a full level (the compression thesis). Needs a measured run: capture Hermes token counts per message plus `run_report.py` delta sizes; expect flat tokens/turn and ≤ ~1 KB of injected delta per call.
+
+## Phase 7: Durability & Benchmark-Readiness Gates (lab, before scoring runs)
+- [ ] Timeout ceiling under load: `nmap -sV -p- --min-rate 800 <ip>` returns ≤270s with a clear `timeout`/result (never a silent hang) and leaves no orphan scan (`ps -ef | grep '[n]map'`).
+- [ ] Concurrency: two different tool calls in flight → both deltas coherent, `asset_graph.json` valid, no `.asset_graph.*.tmp` leftovers.
+- [ ] Crash safety: `kill -9` the proxy mid-call → restart → graph + ledger intact, identical retry yields the duplicate/frontier message, file remains valid JSON.
+- [ ] Reset hygiene: snapshot restore + `./reset-run.sh` → empty graph, no run events, `verify_lab.sh` 6/6 (including the `:8888` tunnel and `client.py --server :5001`).
+- [ ] Clean-room reproducibility: snapshot → re-deploy code/skill/config → one full challenge solved without manual intervention.
+- [ ] (Optional) Submission evidence: proxy `hunxiang-http` through `:5001` so `submit_flag` outcomes (accepted/rejected) land in the ledger next to the captured flag.
