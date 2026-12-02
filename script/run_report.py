@@ -39,6 +39,11 @@ def load(path: Path) -> List[Dict[str, Any]]:
 def main() -> int:
     parser = argparse.ArgumentParser(description="Summarise a GraphHound run")
     parser.add_argument("--path", default=str(DEFAULT_PATH))
+    parser.add_argument(
+        "--graph",
+        default=str(Path(__file__).resolve().parents[1] / "data" / "asset_graph.json"),
+        help="graph file used to cross-check flag findings",
+    )
     parser.add_argument("--tail", type=int, default=15)
     parser.add_argument(
         "--fail-on",
@@ -129,6 +134,38 @@ def main() -> int:
             f"  {name:<18}{bucket['calls']:>6}{bucket['ok']:>4}{bucket['errors']:>4}"
             f"{bucket['nodes']:>7}{bucket['delta_chars']:>8}{bucket['flags']:>6}"
         )
+
+    captured = [
+        (event.get("ts", ""), event.get("tool"), flag, str(event.get("command") or "")[:60])
+        for event in events
+        for flag in (event.get("flags") or [])
+    ]
+    print(f"\n  flags captured in proxied calls: {len(captured)}")
+    for ts, tool, flag, command in captured:
+        print(f"    {ts[11:19]} {tool:<10} {flag}  <- {command}")
+
+    graph_path = Path(args.graph)
+    if graph_path.exists():
+        try:
+            from agent.core.graph import AssetGraph
+
+            graph = AssetGraph.load(graph_path)
+            flag_findings = [
+                (node_id, data)
+                for node_id, data in graph.graph.nodes(data=True)
+                if data.get("node_type") == "Finding" and data.get("artifact_type") == "flag"
+            ]
+            print(f"  flag findings in {graph_path.name}: {len(flag_findings)}")
+            for node_id, data in flag_findings[-5:]:
+                print(f"    {data.get('severity')} {data.get('evidence', '')[:80]}")
+            if not captured and not flag_findings:
+                print("  NOTE: no flag seen by the proxy. If challenges were solved, the flag")
+                print("        reached the agent through a non-proxied tool (read_file /")
+                print("        write_file / computer_use / hunxiang submit_flag) or a format")
+                print("        that detect_flags() does not match - check with")
+                print("        python script/flag_check.py --text 'FLAG{...}'")
+        except Exception as exc:  # noqa: BLE001 - report must never crash
+            print(f"  (could not read {graph_path}: {exc})")
 
     total_nodes = sum(bucket["nodes"] for bucket in tools.values())
     total_chars = sum(bucket["delta_chars"] for bucket in tools.values())

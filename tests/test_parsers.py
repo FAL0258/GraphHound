@@ -1,6 +1,7 @@
 import json
 from agent.core.graph import AssetGraph
 from tools.parsers import (
+    detect_flags,
     parse_ffuf_json,
     parse_gobuster_text,
     parse_http_response,
@@ -88,8 +89,8 @@ def test_parse_gobuster_and_http_leak_extraction():
 # ---------------------------------------------------------------------------
 
 from agent.core import config  # noqa: E402
-from tools.parsers import (  # noqa: E402
-    detect_flags,
+from tools.parsers import (
+    detect_flags,  # noqa: E402
     parse_curl_output,
     parse_ffuf_text,
     parse_httpx_output,
@@ -485,3 +486,28 @@ def test_curl_write_out_is_parsed_into_endpoint_status():
     endpoint = g.graph.nodes["endpoint:http://192.168.87.20:38333/admin"]
     assert endpoint["status_code"] == 403
     assert endpoint["content_length"] == 199
+
+
+def test_flag_detection_is_case_and_ansi_tolerant():
+    assert detect_flags("flag{lower_case_42}") == ["flag{lower_case_42}"]
+    assert detect_flags("\x1b[32mFLAG{coloured_42}\x1b[0m") == ["FLAG{coloured_42}"]
+    assert detect_flags("FLAG{has,punctuation!and-more}") == ["FLAG{has,punctuation!and-more}"]
+    assert detect_flags("no braces here") == []
+
+
+def test_flag_in_command_line_is_captured():
+    g = AssetGraph()
+    result = parse_tool_output(
+        "echo",
+        command="echo FLAG{from_argv_01} > /tmp/x",
+        stdout="",
+        exit_code=0,
+        graph=g,
+        target="echo",
+    )
+    assert result["flags"] == ["FLAG{from_argv_01}"]
+    # the finding is CRITICAL and durable in the graph
+    assert any(
+        data.get("artifact_type") == "flag" and data.get("severity") == "CRITICAL"
+        for _, data in g.graph.nodes(data=True)
+    )

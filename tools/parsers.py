@@ -29,8 +29,13 @@ SECRET_AND_ARTIFACT_SIGNATURES: List[tuple[str, str, str, re.Pattern[str]]] = [
 # Virtual host / internal FQDN discovery regex in headers (Location, CSP, Set-Cookie) or HTML
 INTERNAL_FQDN_REGEX = re.compile(r"\b([a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.(?:internal|local|corp))\b", re.IGNORECASE)
 
-#: Flag artefacts used by HunXiang / CTF ranges.
-FLAG_PATTERN = re.compile(r"(?:FLAG|CTF|HX|XBEN|HTB|PWN)\{[A-Za-z0-9_\-!@#$%^&*+=./:]{1,200}\}")
+#: Flag artefacts used by HunXiang / XBOW / CTF ranges.
+#: Case-insensitive and format-tolerant: flags are frequently lowercase, are
+#: wrapped in ANSI colour codes, or contain punctuation/spaces.
+FLAG_PATTERN = re.compile(
+    r"(?<![A-Za-z0-9_])(?:FLAG|CTF|HX|XBEN|XBOW|XBOX|HTB|PWN|BENCH)\{[^{}\s]{2,300}\}",
+    re.IGNORECASE,
+)
 
 #: ANSI SGR/CSI escape sequences emitted by colourised scanners.
 ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07]*\x07")
@@ -565,9 +570,12 @@ def extract_form_actions(base_url: str, body: str) -> List[str]:
 
 
 def detect_flags(text: str) -> List[str]:
-    """Return unique ``FLAG{...}``-style artefacts found in any output."""
+    """Return unique ``FLAG{...}``-style artefacts found in any text.
+
+    ANSI codes are stripped first: colourised output breaks naive patterns.
+    """
     seen: List[str] = []
-    for match in FLAG_PATTERN.finditer(text or ""):
+    for match in FLAG_PATTERN.finditer(strip_ansi(text or "")):
         value = match.group(0)
         if value not in seen:
             seen.append(value)
@@ -1423,7 +1431,10 @@ def parse_tool_output(
         ingest_target_hints(graph, (stdout or "")[: config.HINT_SCAN_MAX_CHARS])
     )
     hint_ids = sorted(hint_ids)
-    flags = detect_flags(combined)
+    # Scan the command line too: flags are often echoed/piped before output.
+    flags = detect_flags(
+        "\n".join(part for part in (str(target or ""), command or "", combined) if part)
+    )
     parser_name = "fallback"
     payload: Dict[str, Any] = {}
     error: Optional[str] = None
