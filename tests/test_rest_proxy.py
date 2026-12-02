@@ -270,3 +270,46 @@ def test_duplicate_and_block_events_are_recorded(tmp_path: Path):
     assert events[1]["action_md5"]
     assert "RoE rejection" in events[2]["reason"]
     assert "loopback" in events[2]["reason"]
+
+
+def test_wrapper_commands_are_attributed_to_the_real_binary(tmp_path: Path):
+    from agent.core.roe_proxy import _tool_from_rest_path
+
+    cases = {
+        "timeout 380 python3 /home/kali/cgi_sweep3.py": "python3",
+        "sudo -u kali python3 /home/kali/x.py": "python3",
+        "env FOO=1 bash /tmp/run.sh": "bash",
+        "timeout 60 curl -s http://192.168.87.20:1/": "curl",
+        "curl -H 'Host: x' http://192.168.87.20:1/": "curl",
+    }
+    for command, expected in cases.items():
+        assert _tool_from_rest_path("/api/command", {"command": command}) == expected
+
+
+def test_upstream_timeout_returns_504_and_records_event(tmp_path: Path):
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise httpx.ReadTimeout("upstream too slow", request=request)
+
+    events_path = tmp_path / "run_events.jsonl"
+    app = create_app(
+        upstream_transport=httpx.MockTransport(handler),
+        graph_path=tmp_path / "g.json",
+        run_events_path=str(events_path),
+    )
+    response = call(app, "POST", "/api/command", {"command": "nmap -sV 172.20.0.10"})
+    assert response.status_code == 504
+    body = response.json()
+    assert body["timeout"] is True
+    assert "Split the scan" in body["error"]
+
+    events = [json.loads(line) for line in events_path.read_text().splitlines() if line.strip()]
+    assert events and events[0]["event"] == "timeout"
+    assert events[0]["proxy_ceiling_s"] == 270
+
+
+def test_ingest_event_records_elapsed_time(tmp_path: Path):
+    upstream = FlaskUpstream()
+    app = make_app(tmp_path, upstream)
+    call(app, "POST", "/api/tools/nmap", {"target": "172.20.0.10", "ports": "8080"})
+    event = read_events(tmp_path)[0]
+    assert "elapsed_s" in event and event["elapsed_s"] >= 0

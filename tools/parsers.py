@@ -1071,25 +1071,35 @@ _IPV4_HINT_RE = re.compile(r"\b\d{1,3}(?:\.\d{1,3}){3}\b")
 _MAX_HINTS = 6
 
 
-_INTERPRETER_RE = re.compile(
-    r"^\s*(?:[A-Za-z0-9_./-]*/)?(?:python3?|bash|sh|zsh|perl|ruby|php)\b"
-)
+_INTERPRETERS = frozenset({"python", "python2", "python3", "bash", "sh", "zsh", "dash", "perl", "ruby", "php"})
 _SCRIPT_SUFFIXES = (".py", ".sh", ".pl", ".rb", ".php")
 
 
 def _script_paths_from_command(command: str) -> List[str]:
-    """Return script paths passed to an interpreter (``python3 /tmp/x.py``)."""
-    if not command or not _INTERPRETER_RE.match(command):
+    """Return script paths passed to an interpreter, even behind wrappers.
+
+    Handles ``timeout 380 python3 /home/kali/x.py``, ``sudo -u kali python3 x.py``
+    and ``bash /tmp/run.sh``: the interpreter may appear anywhere in the argv.
+    """
+    if not command:
         return []
     try:
         tokens = shlex.split(command)
     except ValueError:
         return []
-    paths = [
-        token
-        for token in tokens[1:]
-        if not token.startswith("-") and token.endswith(_SCRIPT_SUFFIXES)
-    ]
+
+    paths: List[str] = []
+    for index, token in enumerate(tokens):
+        if token.rsplit("/", 1)[-1].lower() not in _INTERPRETERS:
+            continue
+        for follower in tokens[index + 1 :]:
+            if follower in ("-c", "-e", "-m"):
+                break  # inline code / module: no file to inspect
+            if follower.startswith("-"):
+                continue
+            if follower.endswith(_SCRIPT_SUFFIXES):
+                paths.append(follower)
+            break
     return paths[:3]
 
 

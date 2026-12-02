@@ -28,6 +28,8 @@ import asyncio
 import json
 import logging
 import re
+import shlex
+import time
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Mapping, Optional, Tuple
 
@@ -151,15 +153,56 @@ def _append_rest_summary(data: Any, summary: str) -> Any:
     return out
 
 
+#: Wrappers that prefix the real binary in ``execute_command`` payloads.
+_WRAPPER_BINARIES = frozenset(
+    {"timeout", "sudo", "env", "nice", "ionice", "nohup", "stdbuf", "time", "command", "exec"}
+)
+_DURATION_RE = re.compile(r"^\d+(?:\.\d+)?[smhd]?$")
+#: Wrapper flags that consume the following token (sudo -u kali, env -u FOO).
+_WRAPPER_VALUE_FLAGS = frozenset({"-u", "-g", "-p", "-C", "-h", "-r", "-t", "-U", "-n", "-c", "-s", "-o", "-e", "-i"})
+
+
+def _command_binary(command: str) -> Optional[str]:
+    """Return the real binary of a shell command, skipping wrappers/flags.
+
+    ``timeout 380 python3 /home/kali/x.py`` -> ``python3``; without this the call
+    is attributed to ``timeout`` and never reaches a parser or script inspection.
+    """
+    try:
+        tokens = shlex.split(command or "")
+    except ValueError:
+        return None
+    index = 0
+    while index < len(tokens):
+        name = tokens[index].rsplit("/", 1)[-1].lower()
+        if name not in _WRAPPER_BINARIES:
+            return name  # first non-wrapper token is the real binary
+        index += 1
+        while index < len(tokens):
+            token = tokens[index]
+            if token in _WRAPPER_VALUE_FLAGS:
+                index += 2
+                continue
+            if (
+                token.startswith("-")
+                or _DURATION_RE.match(token)
+                or ("=" in token and not token.startswith("-"))
+            ):
+                index += 1
+                continue
+            break
+    return None
+
+
 def _tool_from_rest_path(path: str, payload: Optional[Mapping[str, Any]]) -> str:
     """Derive a parser-compatible tool name from a REST route."""
     segment = path.rstrip("/").rsplit("/", 1)[-1].lower()
     if segment in _SCANNER_TOOL_SEGMENTS:
         return segment
     if segment == "command":
-        match = re.match(r"\s*([A-Za-z0-9_.\-/]+)", str((payload or {}).get("command") or ""))
-        if match:
-            return match.group(1).rsplit("/", 1)[-1]
+        binary = _command_binary(str((payload or {}).get("command") or ""))
+        if binary:
+            return binary
     return segment or "command"
 
 
@@ -573,6 +616,8 @@ def create_app(
                     new_nodes=counts.get("new_nodes", 0),
                     changed_nodes=counts.get("changed_nodes", 0),
                     new_edges=counts.get("new_edges", 0),
+                    hint_nodes=parsed.get("hint_nodes", 0),
+                    script_files=parsed.get("script_files", 0),
                     delta_chars=len(str(delta.get("markdown", ""))),
                 )
             except Exception as exc:  # noqa: BLE001 - never lose a real tool result
@@ -670,14 +715,42 @@ def create_app(
                         },
                     )
 
+        started = time.perf_counter()
         try:
             upstream = await _forward_path(request, path, body)
+        except httpx.TimeoutException as exc:
+            elapsed = round(time.perf_counter() - started, 1)
+            logger.error("upstream REST timed out after %ss: %s", elapsed, exc)
+            _log_event(
+                "timeout",
+                tool_name,
+                str(target),
+                source="rest",
+                path=path,
+                elapsed_s=elapsed,
+                proxy_ceiling_s=config.ROE_PROXY_UPSTREAM_TIMEOUT,
+            )
+            return JSONResponse(
+                status_code=504,
+                content={
+                    "error": (
+                        f"kali-server-mcp did not answer within "
+                        f"{config.ROE_PROXY_UPSTREAM_TIMEOUT}s (the command may still "
+                        "be running upstream). Split the scan into narrower steps or "
+                        f"cap the script's own `timeout` below "
+                        f"{config.ROE_PROXY_UPSTREAM_TIMEOUT}s."
+                    ),
+                    "timeout": True,
+                    "elapsed_s": elapsed,
+                },
+            )
         except httpx.HTTPError as exc:
             logger.error("upstream REST unreachable: %s", exc)
             return JSONResponse(
                 status_code=502,
                 content={"error": f"kali-server-mcp unreachable at {upstream_base}: {exc}"},
             )
+        elapsed = round(time.perf_counter() - started, 2)
 
         if not (is_write and payload is not None and 200 <= upstream.status_code < 300):
             return _response_from_upstream(upstream)
@@ -743,6 +816,9 @@ def create_app(
                     new_nodes=counts.get("new_nodes", 0),
                     changed_nodes=counts.get("changed_nodes", 0),
                     new_edges=counts.get("new_edges", 0),
+                    hint_nodes=parsed.get("hint_nodes", 0),
+                    script_files=parsed.get("script_files", 0),
+                    elapsed_s=elapsed,
                     delta_chars=len(str(delta.get("markdown", ""))),
                 )
             except Exception as exc:  # noqa: BLE001 - never lose a tool result
