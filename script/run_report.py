@@ -77,6 +77,22 @@ def main() -> int:
           f"blocked={kinds.get('blocked', 0)}")
     if parsers:
         print("  parsers: " + ", ".join(f"{name}={count}" for name, count in parsers.most_common()))
+        total_parsed = sum(parsers.values())
+        fallback = parsers.get("fallback", 0)
+        if total_parsed:
+            print(f"  fallback share: {100 * fallback / total_parsed:.1f}% "
+                  f"({fallback}/{total_parsed} calls had no specialised parser)")
+    zero_yield = [
+        event for event in events
+        if event.get("event") == "ingest" and not event.get("new_nodes")
+    ]
+    if zero_yield:
+        print(f"  zero-yield calls: {len(zero_yield)}")
+        samples: Dict[str, int] = Counter(
+            (str(event.get("command") or "")[:60] or event.get("tool", "?")) for event in zero_yield
+        )
+        for command, count in samples.most_common(5):
+            print(f"    {count:>4}x  {command}")
     print()
     print(f"  {'tool':<18}{'calls':>6}{'ok':>4}{'err':>4}{'nodes':>7}{'Δchars':>8}{'flags':>6}")
     for name, bucket in sorted(tools.items(), key=lambda item: -item[1]["calls"]):

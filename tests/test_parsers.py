@@ -356,7 +356,9 @@ def test_dispatcher_auto_detects_ffuf_output_format():
     )
     assert text_run["parser"] == "ffuf_text"
     assert text_run["ok"] is True
-    assert len(text_run["entities"]) == 2
+    assert "endpoint:http://192.168.87.20:34073/v1" in text_run["entities"]
+    assert "endpoint:http://192.168.87.20:34073/v2" in text_run["entities"]
+    assert not any("/FUZZ" in entity for entity in text_run["entities"])
 
     json_run = parse_tool_output(
         "ffuf",

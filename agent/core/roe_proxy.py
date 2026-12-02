@@ -223,7 +223,9 @@ def _result_text(result: Any) -> str:
     return "\n".join(chunks)
 
 
-def _build_summary_block(parsed: Mapping[str, Any], delta: Mapping[str, Any]) -> str:
+def _build_summary_block(
+    parsed: Mapping[str, Any], delta: Mapping[str, Any], include_excerpt: bool = True
+) -> str:
     """Compact, budget-bounded block appended to the MCP tool result."""
     status = "ok" if parsed.get("ok") else "error"
     lines = [
@@ -237,7 +239,7 @@ def _build_summary_block(parsed: Mapping[str, Any], delta: Mapping[str, Any]) ->
 
     lines.append(str(delta.get("markdown", "")))
 
-    if parsed.get("excerpt"):
+    if include_excerpt and parsed.get("excerpt"):
         excerpt = str(parsed["excerpt"]).strip()
         if excerpt:
             lines.append("--- diagnostic excerpt ---")
@@ -552,11 +554,18 @@ def create_app(
                     graph.record_action(tool_name, target, dict(params_for_hash))
                 graph.save(app.state.graph_path)
                 counts = delta.get("counts", {})
+                zero_yield = counts.get("new_nodes", 0) == 0
                 _log_event(
                     "ingest",
                     tool_name,
                     str(target),
                     source="mcp",
+                    command=str(arguments.get("command") or arguments.get("cmd") or "")[:160],
+                    excerpt=(
+                        str(parsed.get("excerpt") or "")[:200]
+                        if zero_yield or not parsed.get("ok")
+                        else ""
+                    ),
                     parser=parsed.get("parser"),
                     ok=parsed.get("ok"),
                     exit_code=parsed.get("exit_code"),
@@ -713,11 +722,19 @@ def create_app(
                     graph.record_action(tool_name, target, payload or {})
                 graph.save(app.state.graph_path)
                 counts = delta.get("counts", {})
+                command_text = str((payload or {}).get("command") or "")[:160]
+                zero_yield = counts.get("new_nodes", 0) == 0
                 _log_event(
                     "ingest",
                     tool_name,
                     str(target),
                     source="rest",
+                    command=command_text,
+                    excerpt=(
+                        str(parsed.get("excerpt") or "")[:200]
+                        if zero_yield or not parsed.get("ok")
+                        else ""
+                    ),
                     path=path,
                     parser=parsed.get("parser"),
                     ok=parsed.get("ok"),
@@ -732,7 +749,12 @@ def create_app(
                 logger.exception("REST post-processing failed for %s: %s", tool_name, exc)
                 return _response_from_upstream(upstream)
 
-        summary = _build_summary_block(parsed, delta)
+        has_text_field = isinstance(data, dict) and any(
+            key in data for key in _REST_TEXT_KEYS
+        )
+        # The REST reply carries the full stdout, so repeating a head/tail excerpt
+        # in the delta would only burn tokens. Keep it only for opaque envelopes.
+        summary = _build_summary_block(parsed, delta, include_excerpt=not has_text_field)
         return JSONResponse(
             status_code=upstream.status_code,
             content=_append_rest_summary(data, summary),

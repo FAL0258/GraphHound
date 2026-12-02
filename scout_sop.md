@@ -45,6 +45,31 @@ Each tool response ends with a compact delta:
 * `⚠ Zero-delta repeat` means the `(target, tool, args)` tuple already ran.
   Do **not** re-run it — pivot to the frontier or change technique.
 
+## 2b. `execute_command` without blinding the graph
+
+Most of a run is `execute_command` (curl / python scripts), so two habits matter:
+
+1. **Put the target on the command line**, not only inside the script:
+   ```bash
+   python3 /tmp/xss.py http://192.168.87.20:34073/v1     # graph learns host/service/endpoint
+   python3 /tmp/xss.py                                    # graph stays blind
+   ```
+   The proxy registers every URL / `host:port` it sees in the command text even
+   when the output has no parser, so pass targets as arguments or use `curl`.
+2. **Prefer `curl -s -i` for HTTP probing** — status line + headers let the parser
+   record `status_code`, redirects, forms and parameters:
+   ```bash
+   curl -s -i http://192.168.87.20:34073/v1
+   ```
+   A bare `python3` request still works, but only the command-line hints land in
+   the graph.
+
+**Token discipline** (a 288-message run once burned ~195M tokens):
+
+* never `cat` whole files or dump full HTML — `head -c 2000`, `grep`, `jq` filters;
+* re-read the frontier from the delta instead of re-reading files;
+* keep exploit scripts small and print only the interesting lines.
+
 ## 3. Bounded scanner invocations
 
 | Goal | Command shape |

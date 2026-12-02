@@ -119,8 +119,11 @@ python script/run_report.py --fail-on errors # gate a run on parser failures
 ```
 
 Each record carries tool, parser, target, exit code, flag hits, new-node/edge
-counts and the delta size, so a run can be compared epoch-over-epoch without
-re-reading raw scanner output.
+counts, the delta size, the command line and (for zero-yield calls) a bounded
+excerpt, so a run can be compared epoch-over-epoch without re-reading raw
+scanner output. `run_report.py` prints the parser mix, fallback share and the
+top zero-yield commands — the three signals that decide whether to touch
+`tools/parsers.py` or `scout_sop.md`.
 
 ### 7. Verify before scanning
 

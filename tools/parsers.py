@@ -1007,6 +1007,79 @@ def parse_nuclei_output(raw_text: str, graph: AssetGraph) -> Dict[str, Any]:
 
 
 # ===========================================================================
+# Phase 4b: surface hints from the command line (works for ANY tool)
+# ===========================================================================
+
+_URL_HINT_RE = re.compile(r"https?://[^\s'\"<>`]+")
+_HOSTPORT_HINT_RE = re.compile(r"\b\d{1,3}(?:\.\d{1,3}){3}:\d{1,5}\b")
+_IPV4_HINT_RE = re.compile(r"\b\d{1,3}(?:\.\d{1,3}){3}\b")
+_MAX_HINTS = 6
+
+
+def ingest_target_hints(graph: AssetGraph, text: str) -> List[str]:
+    """Register hosts/services/endpoints mentioned in a command line.
+
+    The dominant workflow is ``execute_command`` with ad-hoc curl/python, so the
+    only reliable signal about *what was touched* is the command itself. This
+    keeps the attack surface tracking alive even when the output has no parser
+    (``python3 exploit.py http://host:port/v1`` still creates the nodes).
+    """
+    if not text:
+        return []
+    touched: List[str] = []
+    seen: set = set()
+
+    for raw_url in _URL_HINT_RE.findall(text)[:_MAX_HINTS]:
+        url = raw_url.rstrip(".,;)")
+        if url in seen:
+            continue
+        seen.add(url)
+        parsed = urlparse(url)
+        if not parsed.hostname:
+            continue
+        port = parsed.port or (443 if parsed.scheme == "https" else 80)
+        # ffuf/dirb templates (``/FUZZ``) are not real paths: keep the service root.
+        hinted_path = parsed.path or "/"
+        if any(token in hinted_path.upper() for token in ("FUZZ", "{", "}")):
+            hinted_path = "/"
+        try:
+            service_id = graph.add_webapp(
+                ip=parsed.hostname, port=port, scheme=parsed.scheme or "http"
+            )
+            endpoint_id = graph.add_endpoint(
+                webapp_url=f"{parsed.scheme or 'http'}://{parsed.netloc}",
+                path=hinted_path,
+                source_tool="command_hint",
+            )
+        except ScopeViolationError:
+            continue
+        touched.extend([service_id, endpoint_id])
+
+    for raw_hostport in _HOSTPORT_HINT_RE.findall(text):
+        if raw_hostport in seen:
+            continue
+        seen.add(raw_hostport)
+        host, _, port_text = raw_hostport.partition(":")
+        try:
+            touched.append(
+                graph.add_port(ip=host, port=int(port_text), proto="tcp")
+            )
+        except (ScopeViolationError, ValueError):
+            continue
+
+    for raw_ip in _IPV4_HINT_RE.findall(text)[:_MAX_HINTS]:
+        if raw_ip in seen:
+            continue
+        seen.add(raw_ip)
+        try:
+            touched.append(graph.add_host(raw_ip))
+        except ScopeViolationError:
+            continue
+
+    return sorted(set(touched))
+
+
+# ===========================================================================
 # Phase 4: dispatcher
 # ===========================================================================
 
@@ -1071,6 +1144,10 @@ def parse_tool_output(
 
     tool_key = _normalize_tool(tool_name)
     combined = "\n".join(part for part in (stdout or "", stderr or "") if part)
+    # Surface hints: the command line is the only signal for arbitrary tools.
+    hint_ids = ingest_target_hints(
+        graph, " ".join(part for part in (str(target or ""), command or "") if part)
+    )
     flags = detect_flags(combined)
     parser_name = "fallback"
     payload: Dict[str, Any] = {}
@@ -1153,7 +1230,7 @@ def parse_tool_output(
         parser_name = "fallback"
         payload = {}
 
-    entities = _collect_entity_ids(payload)
+    entities = sorted(set(_collect_entity_ids(payload)) | set(hint_ids))
     findings = [entity for entity in entities if entity.startswith("finding:")]
 
     if flags:
