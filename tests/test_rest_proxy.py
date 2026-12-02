@@ -315,3 +315,31 @@ def test_ingest_event_records_elapsed_time(tmp_path: Path):
     call(app, "POST", "/api/tools/nmap", {"target": "172.20.0.10", "ports": "8080"})
     event = read_events(tmp_path)[0]
     assert "elapsed_s" in event and event["elapsed_s"] >= 0
+
+
+def test_zero_yield_call_warns_about_known_open_ports(tmp_path: Path):
+    """A poll to a stale port must be told what the graph already knows."""
+    from agent.core.graph import AssetGraph, ScanStatus
+
+    graph_path = tmp_path / "graph.json"
+    seeded = AssetGraph(storage_path=graph_path)
+    seeded.add_port("192.168.87.20", 38333, service="http")
+    seeded.add_webapp("192.168.87.20", 38333, scheme="http")
+    seeded.save()
+
+    upstream = FlaskUpstream(output="closed, probe 8\n")
+    app = create_app(
+        upstream_transport=upstream.transport(),
+        graph_path=graph_path,
+        run_events_path=str(tmp_path / "events.jsonl"),
+    )
+
+    # same port: reminder only
+    same = call(app, "POST", "/api/command", {"command": "python3 /home/kali/a15_poll.py --port 38333"})
+    text = same.json()["stdout"]
+    assert "⚠ SURFACE" in text
+    assert "38333" in text
+
+    # different (advertised) port: explicit mismatch warning
+    other = call(app, "POST", "/api/command", {"command": "python3 /home/kali/a15_poll.py --port 40123"})
+    assert "NOT among them" in other.json()["stdout"]

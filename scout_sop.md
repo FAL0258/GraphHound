@@ -99,6 +99,20 @@ This is enforced, not just advised: `timeout N > 240` is refused pre-flight
 180s gets a `⚠ BUDGET:` line in the tool result. Disable with
 `GRAPHOUND_ENFORCE_BUDGET=0`.
 
+**Verify the advertised port against the graph before polling.** After a
+`start_challenge`, compare its `host:port` with what the graph already knows:
+
+```bash
+python -m agent.core.graph_cli lookup --host 192.168.87.20   # ports, services, endpoints
+python -m agent.core.graph_cli hosts                         # every host + open ports
+```
+
+If the advertised port is **not** in `open_ports`, do not poll it blindly: it is
+either not bound yet (poll in short chunks) or you are holding a **stale** port
+from a previous instance (re-read `start_challenge`). A zero-yield call now also
+returns `⚠ SURFACE: 192.168.87.20 already has open port(s) …; this call targeted
+:<port>, which is NOT among them` — treat that as the signal to switch targets.
+
 **Polling etiquette** when a challenge port has not bound yet:
 
 * poll in **≤90s chunks**, at most two of them; vary the command between polls

@@ -24,6 +24,11 @@ def main() -> None:
     check_p.add_argument("--params", default="{}")
     check_p.add_argument("--turn", type=int, default=None)
 
+    lookup_p = sub.add_parser("lookup", help="Known surface for one host")
+    lookup_p.add_argument("--host", required=True)
+
+    sub.add_parser("hosts", help="List hosts with their known open ports")
+
     mark_p = sub.add_parser("mark", help="Update node scan status")
     mark_p.add_argument("--node-id", required=True)
     mark_p.add_argument("--status", choices=[s.value for s in ScanStatus], required=True)
@@ -33,6 +38,23 @@ def main() -> None:
 
     if args.cmd == "snapshot":
         print(json.dumps(g.get_prompt_snapshot(top_k=args.top_k), indent=2))
+    elif args.cmd == "lookup":
+        print(json.dumps(g.host_state(args.host), indent=2))
+    elif args.cmd == "hosts":
+        rows = []
+        for node_id, data in g.graph.nodes(data=True):
+            if data.get("node_type") != "Host":
+                continue
+            state = g.host_state(str(data.get("ip")))
+            rows.append(
+                {
+                    "host": data.get("ip"),
+                    "open_ports": [port["port"] for port in state["open_ports"]],
+                    "endpoints": len(state["endpoints"]),
+                    "findings": len(state["findings"]),
+                }
+            )
+        print(json.dumps(sorted(rows, key=lambda row: str(row["host"])), indent=2))
     elif args.cmd == "record-action":
         is_new, digest = g.record_action(
             args.tool, args.target, json.loads(args.params), turn=args.turn

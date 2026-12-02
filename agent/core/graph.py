@@ -568,6 +568,70 @@ class AssetGraph:
         )
         self.graph.nodes[node_id]["updated_at"] = _utc_now()
 
+    def host_state(self, host: str) -> Dict[str, Any]:
+        """Known surface for one host: ports, services, endpoints, findings.
+
+        Lets the agent (or the proxy's zero-delta hint) compare an advertised
+        challenge port against what the graph has already observed, instead of
+        re-polling a stale port.
+        """
+        clean = str(host).strip()
+        ports: List[Dict[str, Any]] = []
+        services: List[Dict[str, Any]] = []
+        endpoints: List[Dict[str, Any]] = []
+        findings: List[Dict[str, Any]] = []
+
+        for node_id, data in self.graph.nodes(data=True):
+            node_type = data.get("node_type")
+            if node_type == NodeType.PORT.value and str(data.get("ip")) == clean:
+                ports.append(
+                    {
+                        "id": node_id,
+                        "port": data.get("port"),
+                        "proto": data.get("proto"),
+                        "state": data.get("state", "open"),
+                        "service": data.get("service"),
+                    }
+                )
+            elif node_type == NodeType.SERVICE.value and str(data.get("ip")) == clean:
+                services.append(
+                    {
+                        "id": node_id,
+                        "url": data.get("url"),
+                        "port": data.get("port"),
+                        "kind": data.get("kind"),
+                    }
+                )
+            elif node_type == NodeType.ENDPOINT.value and clean in str(data.get("url", "")):
+                endpoints.append(
+                    {
+                        "id": node_id,
+                        "url": data.get("url"),
+                        "status_code": data.get("status_code"),
+                    }
+                )
+            elif node_type == NodeType.FINDING.value:
+                evidence = str(data.get("evidence", ""))
+                if clean in evidence or clean in str(data.get("title", "")):
+                    findings.append(
+                        {
+                            "id": node_id,
+                            "title": data.get("title"),
+                            "severity": data.get("severity"),
+                        }
+                    )
+
+        ports.sort(key=lambda item: int(item.get("port") or 0))
+        return {
+            "host": clean,
+            "ports": ports,
+            "open_ports": [item for item in ports if item.get("state") == "open"],
+            "services": services,
+            "endpoints": endpoints[:20],
+            "findings": findings,
+            "known": bool(ports or services or endpoints or findings),
+        }
+
     # ------------------------------------------------------------------
     # Deterministic action deduplication
     # ------------------------------------------------------------------

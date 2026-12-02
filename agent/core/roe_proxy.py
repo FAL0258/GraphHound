@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import ipaddress
 import json
 import logging
 import re
@@ -33,6 +34,7 @@ import shlex
 import time
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Mapping, Optional, Tuple
+from urllib.parse import urlparse
 
 import httpx
 import uvicorn
@@ -268,12 +270,74 @@ def _result_text(result: Any) -> str:
     return "\n".join(chunks)
 
 
+def _resolve_target_ip(target: Optional[str]) -> Optional[str]:
+    """Extract an in-scope IP from a URL / host:port / bare IP target."""
+    text = str(target or "").strip()
+    if not text:
+        return None
+    parsed = urlparse(text if "://" in text else f"//{text}")
+    host = parsed.hostname
+    if not host:
+        return None
+    try:
+        address = ipaddress.ip_address(host)
+    except ValueError:
+        return None
+    if any(address in net for net in config.ALLOWED_NETWORKS):
+        return str(address)
+    return None
+
+
+_PORT_HINT_RE = re.compile(r"(?:--port[=\s]+|-p[=\s]+|:)(?P<port>\d{4,5})\b")
+
+
+def _surface_note(graph: AssetGraph, target: Optional[str], command: str = "") -> str:
+    """Warn when a zero-yield call touched a host whose ports are already known."""
+    host = _resolve_target_ip(target)
+    if not host:
+        # No target in argv (e.g. a poll script): use the graph's only host.
+        hosts = [
+            str(data.get("ip"))
+            for _, data in graph.graph.nodes(data=True)
+            if data.get("node_type") == "Host"
+        ]
+        host = hosts[0] if len(hosts) == 1 else None
+    if not host:
+        return ""
+    state = graph.host_state(host)
+    open_ports = [int(port["port"]) for port in state["open_ports"] if port.get("port")]
+    if not open_ports:
+        return ""
+    services = [str(item["url"]) for item in state["services"] if item.get("url")]
+    note = f"{host} already has open port(s) {', '.join(str(p) for p in open_ports)}"
+    if services:
+        note += f" ({', '.join(services[:3])})"
+    parsed = urlparse(str(target) if "://" in str(target) else f"//{target}")
+    target_port = parsed.port
+    if target_port is None and command:
+        hint = _PORT_HINT_RE.search(command)
+        if hint:
+            target_port = int(hint.group("port"))
+    if target_port and target_port not in open_ports:
+        note += (
+            f"; this call targeted :{target_port}, which is NOT among them - use the port "
+            "start_challenge advertised, or re-scan the host"
+        )
+    else:
+        note += (
+            "; if start_challenge advertised a different port, target that one instead of "
+            "re-polling"
+        )
+    return note
+
+
 def _build_summary_block(
     parsed: Mapping[str, Any],
     delta: Mapping[str, Any],
     include_excerpt: bool = True,
     budget_note: str = "",
     repeat_note: str = "",
+    surface_note: str = "",
 ) -> str:
     """Compact, budget-bounded block appended to the MCP tool result."""
     status = "ok" if parsed.get("ok") else "error"
@@ -292,6 +356,8 @@ def _build_summary_block(
         lines.append(f"⚠ BUDGET: {budget_note}")
     if repeat_note:
         lines.append(f"⚠ REPEAT: {repeat_note}")
+    if surface_note:
+        lines.append(f"⚠ SURFACE: {surface_note}")
 
     if include_excerpt and parsed.get("excerpt"):
         excerpt = str(parsed["excerpt"]).strip()
@@ -606,6 +672,12 @@ def create_app(
                 processed, parsed, delta = _postprocess_message(
                     message, tool_name, arguments, graph, before
                 )
+                if delta.get("counts", {}).get("new_nodes", 0) == 0:
+                    note = _surface_note(graph, target)
+                    if note:
+                        processed["result"] = _augment_tool_result(
+                            processed.get("result"), f"⚠ SURFACE: {note}"
+                        )
                 if parsed.get("ok"):
                     graph.record_action(tool_name, target, dict(params_for_hash))
                 graph.save(app.state.graph_path)
@@ -664,6 +736,7 @@ def create_app(
 
         budget_note = ""
         repeat_note = ""
+        surface_note = ""
         if is_write and payload is not None:
             command_value = payload.get("command") or payload.get("cmd")
             if isinstance(command_value, str):
@@ -866,6 +939,10 @@ def create_app(
                 delta = graph.compute_top_k_delta(
                     before, k=config.TOP_K_DELTA, tool=tool_name, target=target
                 )
+                if delta.get("counts", {}).get("new_nodes", 0) == 0:
+                    surface_note = _surface_note(
+                        graph, target, str((payload or {}).get("command") or "")
+                    )
                 if parsed.get("ok"):
                     graph.record_action(tool_name, target, payload or {})
                 graph.save(app.state.graph_path)
@@ -895,6 +972,7 @@ def create_app(
                     script_files=parsed.get("script_files", 0),
                     budget_warning=budget_note,
                     repeat=bool(repeat_note),
+                    surface_hint=surface_note,
                     elapsed_s=elapsed,
                     delta_chars=len(str(delta.get("markdown", ""))),
                 )
@@ -913,6 +991,7 @@ def create_app(
             include_excerpt=not has_text_field,
             budget_note=budget_note,
             repeat_note=repeat_note,
+            surface_note=surface_note,
         )
         return JSONResponse(
             status_code=upstream.status_code,
