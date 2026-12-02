@@ -1,14 +1,16 @@
 from __future__ import annotations
 
 import json
+import os
 import re
+import shlex
 import xml.etree.ElementTree as ET
 from typing import Any, Dict, Iterable, List, Optional
 from urllib.parse import urljoin, urlparse
 
 from agent.core import config
 from agent.core.graph import AssetGraph, ScanStatus
-from agent.core.safety import ScopeViolationError
+from agent.core.safety import DEFAULT_VALIDATOR, ScopeViolationError
 
 # HTTP-like service names emitted by Nmap service probes
 HTTP_SERVICE_TOKENS = ("http", "ssl/http", "https", "http-alt", "http-proxy", "werkzeug", "uvicorn", "nginx", "apache")
@@ -255,12 +257,6 @@ def parse_ffuf_json(raw_json: str, base_webapp_url: str, graph: AssetGraph) -> D
     }
 
 
-_GOBUSTER_LINE_RE = re.compile(
-    r"^(?P<path>/\S*)\s+\(Status:\s*(?P<status>\d+)\)(?:\s+\[Size:\s*(?P<size>\d+)\])?",
-    re.MULTILINE,
-)
-
-
 _FFUF_TEXT_LINE_RE = re.compile(
     r"^(?P<path>\S+?)(?:\s+\[Status: (?P<status>\d{3})(?:, Size: (?P<size>\d+))?[^\]]*\])?\s*$"
 )
@@ -341,26 +337,77 @@ def parse_ffuf_text(raw_text: str, base_webapp_url: str, graph: AssetGraph) -> D
     }
 
 
+_GOBUSTER_STATUS_RE = re.compile(
+    r"^(?P<path>\S+?)\s+\(?Status:\s*(?P<status>\d{3})\)?"
+    r"(?:\s+\[Size:\s*(?P<size>\d+)\])?",
+    re.MULTILINE | re.IGNORECASE,
+)
+_GOBUSTER_VHOST_RE = re.compile(
+    r"^Found:\s*(?P<name>[A-Za-z0-9._-]+)\s+Status:\s*(?P<status>\d{3})",
+    re.MULTILINE | re.IGNORECASE,
+)
+
+
 def parse_gobuster_text(raw_text: str, base_webapp_url: str, graph: AssetGraph) -> Dict[str, Any]:
-    """Parse standard gobuster dir stdout into Endpoint nodes."""
+    """Parse gobuster dir/vhost output.
+
+    Handles ``/path (Status: 200) [Size: 12]``, ``/path Status: 200`` and the
+    vhost mode rows ``Found: admin.example Status: 200 [Size: 12]``.
+    """
     endpoints_added: List[str] = []
-    for match in _GOBUSTER_LINE_RE.finditer(raw_text):
-        path = match.group("path")
-        status = int(match.group("status"))
-        size_str = match.group("size")
-        size = int(size_str) if size_str else None
-        ep_node = graph.add_endpoint(
-            webapp_url=base_webapp_url,
-            path=path,
-            status_code=status,
-            content_length=size,
-            source_tool="gobuster",
-        )
-        endpoints_added.append(ep_node)
+    vhosts_added: List[str] = []
+    text = strip_ansi(raw_text or "")
+
+    parsed_base = urlparse(base_webapp_url)
+    host_ip = parsed_base.hostname or ""
+    port = parsed_base.port or (443 if parsed_base.scheme == "https" else 80)
+    scheme = parsed_base.scheme or "http"
+
+    vhost_spans = [match.span() for match in _GOBUSTER_VHOST_RE.finditer(text)]
+    for match in _GOBUSTER_VHOST_RE.finditer(text):
+        name = match.group("name").strip().lower()
+        if not name or " " in name:
+            continue
+        try:
+            vhosts_added.append(
+                graph.add_webapp(ip=host_ip, port=port, scheme=scheme, vhost=name)
+            )
+        except ScopeViolationError:
+            continue
+
+    for match in _GOBUSTER_STATUS_RE.finditer(text):
+        # Skip the "Found:" rows already handled as vhosts.
+        if any(start <= match.start() < stop for start, stop in vhost_spans):
+            continue
+        path = match.group("path").strip()
+        if not path or path.lower().startswith(("found:", "gobuster", "starting", "progress")):
+            continue
+        if path.startswith(("http://", "https://")):
+            parsed_url = urlparse(path)
+            path = parsed_url.path or "/"
+        if " " in path or "?" in path:
+            continue
+        if not path.startswith("/"):
+            path = f"/{path}"
+        size_text = match.group("size")
+        try:
+            endpoints_added.append(
+                graph.add_endpoint(
+                    webapp_url=base_webapp_url,
+                    path=path,
+                    status_code=int(match.group("status")),
+                    content_length=int(size_text) if size_text else None,
+                    source_tool="gobuster",
+                )
+            )
+        except ScopeViolationError:
+            continue
 
     return {
         "parser": "gobuster_text",
         "endpoints_added": endpoints_added,
+        "vhosts_added": vhosts_added,
+        "total_hits": len(endpoints_added) + len(vhosts_added),
     }
 
 
@@ -781,6 +828,10 @@ def parse_httpx_output(raw_text: str, graph: AssetGraph) -> Dict[str, Any]:
         parsed = urlparse(url)
         if not parsed.hostname:
             continue
+        try:
+            DEFAULT_VALIDATOR.validate_host(parsed.hostname)
+        except ScopeViolationError:
+            continue  # documentation links, WAN hosts, localhost, ...
         port = parsed.port or (443 if parsed.scheme == "https" else 80)
         is_fqdn = bool(INTERNAL_FQDN_REGEX.fullmatch(parsed.hostname))
         try:
@@ -828,6 +879,10 @@ def parse_whatweb_output(raw_text: str, graph: AssetGraph) -> Dict[str, Any]:
         parsed = urlparse(url)
         if not parsed.hostname:
             continue
+        try:
+            DEFAULT_VALIDATOR.validate_host(parsed.hostname)
+        except ScopeViolationError:
+            continue  # documentation links, WAN hosts, localhost, ...
         port = parsed.port or (443 if parsed.scheme == "https" else 80)
         tech = [
             plugin.split("[")[0].strip()
@@ -1016,6 +1071,62 @@ _IPV4_HINT_RE = re.compile(r"\b\d{1,3}(?:\.\d{1,3}){3}\b")
 _MAX_HINTS = 6
 
 
+_INTERPRETER_RE = re.compile(
+    r"^\s*(?:[A-Za-z0-9_./-]*/)?(?:python3?|bash|sh|zsh|perl|ruby|php)\b"
+)
+_SCRIPT_SUFFIXES = (".py", ".sh", ".pl", ".rb", ".php")
+
+
+def _script_paths_from_command(command: str) -> List[str]:
+    """Return script paths passed to an interpreter (``python3 /tmp/x.py``)."""
+    if not command or not _INTERPRETER_RE.match(command):
+        return []
+    try:
+        tokens = shlex.split(command)
+    except ValueError:
+        return []
+    paths = [
+        token
+        for token in tokens[1:]
+        if not token.startswith("-") and token.endswith(_SCRIPT_SUFFIXES)
+    ]
+    return paths[:3]
+
+
+def ingest_script_hints(
+    graph: AssetGraph,
+    command: str,
+    roots: Optional[Sequence[str]] = None,
+    max_bytes: Optional[int] = None,
+) -> Tuple[List[str], int]:
+    """Read interpreter scripts referenced by the command and extract targets.
+
+    The agent writes ``/home/kali/*.py`` helpers with hard-coded target URLs; the
+    command line alone therefore says nothing about what was touched. Reading the
+    source (bounded, read-only, only under approved roots) restores that signal.
+    Returns ``(node_ids, files_scanned)``.
+    """
+    node_ids: List[str] = []
+    scanned = 0
+    roots = tuple(roots if roots is not None else config.SCRIPT_SCAN_ROOTS)
+    max_bytes = int(max_bytes if max_bytes is not None else config.SCRIPT_SCAN_MAX_BYTES)
+    real_roots = [os.path.realpath(root) for root in roots]
+    for candidate in _script_paths_from_command(command or ""):
+        real_path = os.path.realpath(candidate)
+        if not any(real_path.startswith(root + os.sep) for root in real_roots):
+            continue
+        try:
+            if not os.path.isfile(real_path) or os.path.getsize(real_path) > max_bytes:
+                continue
+            with open(real_path, "r", encoding="utf-8", errors="ignore") as handle:
+                source = handle.read(max_bytes)
+        except OSError:
+            continue
+        scanned += 1
+        node_ids.extend(ingest_target_hints(graph, source))
+    return sorted(set(node_ids)), scanned
+
+
 def ingest_target_hints(graph: AssetGraph, text: str) -> List[str]:
     """Register hosts/services/endpoints mentioned in a command line.
 
@@ -1037,6 +1148,10 @@ def ingest_target_hints(graph: AssetGraph, text: str) -> List[str]:
         parsed = urlparse(url)
         if not parsed.hostname:
             continue
+        try:
+            DEFAULT_VALIDATOR.validate_host(parsed.hostname)
+        except ScopeViolationError:
+            continue  # documentation links, WAN hosts, localhost, ...
         port = parsed.port or (443 if parsed.scheme == "https" else 80)
         # ffuf/dirb templates (``/FUZZ``) are not real paths: keep the service root.
         hinted_path = parsed.path or "/"
@@ -1061,6 +1176,7 @@ def ingest_target_hints(graph: AssetGraph, text: str) -> List[str]:
         seen.add(raw_hostport)
         host, _, port_text = raw_hostport.partition(":")
         try:
+            DEFAULT_VALIDATOR.validate_host(host)
             touched.append(
                 graph.add_port(ip=host, port=int(port_text), proto="tcp")
             )
@@ -1072,6 +1188,7 @@ def ingest_target_hints(graph: AssetGraph, text: str) -> List[str]:
             continue
         seen.add(raw_ip)
         try:
+            DEFAULT_VALIDATOR.validate_host(raw_ip)
             touched.append(graph.add_host(raw_ip))
         except ScopeViolationError:
             continue
@@ -1144,10 +1261,19 @@ def parse_tool_output(
 
     tool_key = _normalize_tool(tool_name)
     combined = "\n".join(part for part in (stdout or "", stderr or "") if part)
-    # Surface hints: the command line is the only signal for arbitrary tools.
-    hint_ids = ingest_target_hints(
-        graph, " ".join(part for part in (str(target or ""), command or "") if part)
+    # Surface hints, in confidence order: command line, then interpreter script
+    # source, then whatever the output itself mentions.
+    hint_ids = set(
+        ingest_target_hints(
+            graph, " ".join(part for part in (str(target or ""), command or "") if part)
+        )
     )
+    script_hints, script_files = ingest_script_hints(graph, command or "")
+    hint_ids.update(script_hints)
+    hint_ids.update(
+        ingest_target_hints(graph, (stdout or "")[: config.HINT_SCAN_MAX_CHARS])
+    )
+    hint_ids = sorted(hint_ids)
     flags = detect_flags(combined)
     parser_name = "fallback"
     payload: Dict[str, Any] = {}
@@ -1267,4 +1393,6 @@ def parse_tool_output(
         "excerpt": excerpt,
         "error": error,
         "payload": payload,
+        "hint_nodes": len(hint_ids),
+        "script_files": script_files,
     }
