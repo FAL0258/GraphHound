@@ -120,26 +120,87 @@ hermes
 
 Set `GRAPHOUND_ENFORCE_BUDGET=0` to downgrade refusals to warnings.
 
-### 7. Interactive graph viewer
+### 7. Graph visualisation (`agent/core/viz.py`)
+
+The state graph doubles as a debugging surface: a single-page viewer renders any
+`asset_graph.json` as an interactive diagram — pan, zoom, drag, filter, click through
+relations.
+
+**Usage**
+
+| Command | Result |
+|---|---|
+| `python -m agent.core.viz --out graph.html` | one self-contained HTML file (Cytoscape inlined, payload embedded) — portable, works air-gapped |
+| `python -m agent.core.viz --serve 5002` | live view on `127.0.0.1:5002`, re-reads the graph every 3 s |
+| `python -m agent.core.viz --graph <path>` | render a specific graph file (default `data/asset_graph.json`) |
 
 ```bash
-# static snapshot (single self-contained HTML, Cytoscape vendored -> works offline)
-python -m agent.core.viz --out graph.html
+# snapshot after a run, or per turn to keep an epoch trail
+python -m agent.core.viz --out runs/epoch1/graph.html
 
-# live view: refresh every 3s, pan/zoom/drag/click, filter box
+# live during a run
 python -m agent.core.viz --serve 5002
-# on the host: ssh -L 5002:127.0.0.1:5002 kali@192.168.87.10  ->  http://127.0.0.1:5002/
+# on the host:
+ssh -L 5002:127.0.0.1:5002 kali@192.168.87.10   # then open http://127.0.0.1:5002/
 ```
 
-The visual language mirrors the TRACE style: hosts cyan, ports/services olive,
-endpoints purple, findings red/amber by severity, executions grey; unexplored nodes are
-dashed and dimmed; edges are labelled with their relation. Node details (status code,
-product/version, CVE/CWE, evidence) appear on click.
+The server binds loopback only, exactly like the proxy: view it through the existing
+tunnel instead of exposing a port on the range network. It serves `/` (the page),
+`/graph.json` (a freshly built payload per request) and 404 for everything else.
 
-The bottom-right **relationships** card groups edges by relation (largest group first,
-collapsible, >60 rows load on demand), highlights the neighbour on hover, and navigates
-on click; `←` (or Alt+← / Backspace) walks back through visited nodes. Selection
-survives live refreshes.
+**What is drawn**
+
+| Element | Treatment |
+|---|---|
+| `Host` | cyan — `host: <ip>` |
+| `Port` / `Service` | olive — `port: 22/tcp`, `service: ssh, OpenSSH 9.6` |
+| `Endpoint` | purple — path plus status, e.g. `/admin  [403]` |
+| `Finding` | red → amber by severity — `high: Exposed admin` |
+| `Execution` | grey — duplicate-scan history |
+| unscanned / unconfirmed | dashed border, dimmed fill |
+| edges | labelled with the relation (`has_port`, `has_service`, `exposes`, `has_finding`, `redirects_to`), arrow-directed |
+
+Layout is directed `breadthfirst`, so the chain reads top-down:
+`host → port → service → endpoint → finding`.
+
+**Interactions**
+
+| Input | Effect |
+|---|---|
+| scroll / drag canvas / drag node | zoom, pan, reposition |
+| click node | details panel: type, status, status code, product/version, CVE/CWE, evidence |
+| double-click | fit the whole graph |
+| filter box | hide nodes whose id/label does not match |
+| relationships card (bottom right) | edges grouped per relation, largest group first; groups above 8 rows collapse, above 60 rows load on demand; a row click selects and centres the neighbour, hover highlights it |
+| `⇕` / `←` / Alt+← / Backspace | fold all groups / walk back through visited nodes (50-entry history) |
+
+Selection survives live refreshes, and collapsed groups are remembered per relation.
+The status pill reports the mode: `static · <timestamp>` for an export,
+`fetching…` → `live · <time>` while serving, `stale (graph not reachable)` if the graph
+disappears.
+
+**Implementation**
+
+- `build_payload()` maps the `MultiDiGraph` to Cytoscape elements: colour by node type
+  (findings overridden by severity), an `explored` flag derived from `ScanStatus`, and
+  edge labels from `EdgeRelation`. The viewer therefore knows nothing about graph
+  internals — the schema stays in one place.
+- `render_html()` inlines `agent/core/viewer/vendor/cytoscape.min.js` (MIT, ~373 KB) and
+  the payload, yielding a single file with no CDN or network dependency.
+- `serve()` is a stdlib `ThreadingHTTPServer` handler; every request reloads
+  `data/asset_graph.json` atomically, so the page tracks the proxy with no IPC or
+  websockets.
+- Dependencies: none added at runtime (stdlib server, vendored layout engine). Tests in
+  `tests/test_viz.py` cover payload labels/colours/state, self-contained rendering, live
+  mode, the CLI export, HTTP routes and the relationship/history behaviour markers.
+
+**Notes and limits**
+
+- A static file is a point-in-time snapshot — re-export per epoch (or use `--serve`).
+- The viewer is read-only; mutations stay in `graph_cli` (`lookup`, `mark`,
+  `record-action`).
+- Graphs with thousands of nodes still render, but `breadthfirst` slows down; the filter
+  box and per-relation folding are the practical mitigations.
 
 ### 8. Run telemetry (Stage 3 evidence)
 
