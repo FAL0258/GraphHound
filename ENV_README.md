@@ -159,7 +159,13 @@ SSH into the **Agent VM** (`ssh kali@192.168.87.10`) using `tmux` or separate ta
    # Transport overrides: GRAPHOUND_UPSTREAM_MODE=auto|streamable|sse
    #                      GRAPHOUND_UPSTREAM_SSE_PATH=/sse
    ```
-3. **Verify Tunnels & Isolation Boundaries (Tab C):**
+3. **Graph viewer (optional, Tab C):**
+   ```bash
+   cd ~/GraphHound && source .venv/bin/activate
+   python -m agent.core.viz --serve 5002
+   # on the host: ssh -L 5002:127.0.0.1:5002 kali@192.168.87.10
+   ```
+4. **Verify Tunnels & Isolation Boundaries (Tab C):**
    ```bash
    # 1. LLM Reverse Tunnel (Must return JSON model list)
    curl -s http://127.0.0.1:8888/v1/models

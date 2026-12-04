@@ -120,7 +120,23 @@ hermes
 
 Set `GRAPHOUND_ENFORCE_BUDGET=0` to downgrade refusals to warnings.
 
-### 7. Run telemetry (Stage 3 evidence)
+### 7. Interactive graph viewer
+
+```bash
+# static snapshot (single self-contained HTML, Cytoscape vendored -> works offline)
+python -m agent.core.viz --out graph.html
+
+# live view: refresh every 3s, pan/zoom/drag/click, filter box
+python -m agent.core.viz --serve 5002
+# on the host: ssh -L 5002:127.0.0.1:5002 kali@192.168.87.10  ->  http://127.0.0.1:5002/
+```
+
+The visual language mirrors the TRACE style: hosts cyan, ports/services olive,
+endpoints purple, findings red/amber by severity, executions grey; unexplored nodes are
+dashed and dimmed; edges are labelled with their relation. Node details (status code,
+product/version, CVE/CWE, evidence) appear on click.
+
+### 8. Run telemetry (Stage 3 evidence)
 
 ```bash
 # one JSON line per guarded call: ingest / duplicate / blocked
@@ -136,7 +152,7 @@ scanner output. `run_report.py` prints the parser mix, fallback share and the
 top zero-yield commands — the three signals that decide whether to touch
 `tools/parsers.py` or `scout_sop.md`.
 
-### 8. Verify before scanning
+### 9. Verify before scanning
 
 ```bash
 cd ~/GraphHound && ./script/verify_lab.sh   # expect: failed: 0

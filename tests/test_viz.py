@@ -1,0 +1,98 @@
+"""Graph viewer payload: typed styling, labels and a self-contained page."""
+
+import json
+import threading
+import urllib.request
+from http.server import ThreadingHTTPServer
+from pathlib import Path
+
+from agent.core.graph import AssetGraph, ScanStatus
+from agent.core.viz import (
+    _GraphHandler,
+    build_payload,
+    render_html,
+)
+
+
+def seed(tmp_path: Path) -> AssetGraph:
+    g = AssetGraph(storage_path=tmp_path / "graph.json")
+    g.add_port("192.168.87.20", 22, service="ssh", product="OpenSSH", version="9.6")
+    g.add_webapp("192.168.87.20", 8080, scheme="http", vhost="portal.internal")
+    ep = g.add_endpoint("http://portal.internal:8080", "/admin", status_code=403)
+    g.add_finding(ep, title="Exposed admin", severity="HIGH")
+    g.mark_status(ep, ScanStatus.SCANNED)
+    g.record_action("nmap", "192.168.87.20", {"flags": "-sV"}, exit_status=0)
+    g.save()
+    return g
+
+
+def test_payload_labels_colors_and_explored_state(tmp_path):
+    payload = build_payload(seed(tmp_path))
+    assert payload["counts"] == {"nodes": 8, "edges": 6}
+
+    nodes = {node["data"]["id"]: node["data"] for node in payload["elements"]["nodes"]}
+    assert nodes["host:192.168.87.20"]["label"] == "host: 192.168.87.20"
+    assert nodes["port:192.168.87.20:22:tcp"]["label"] == "port: 22/tcp"
+    assert "OpenSSH" in nodes["service:192.168.87.20:22:tcp"]["label"]
+    assert nodes["endpoint:http://portal.internal:8080/admin"]["label"] == "/admin  [403]"
+
+    finding = next(node for node in nodes.values() if node["type"] == "Finding")
+    assert finding["label"].startswith("high:")
+    assert finding["color"] == "#f97316"  # HIGH severity override
+    assert nodes["host:192.168.87.20"]["explored"] is False  # never scanned
+    assert nodes["endpoint:http://portal.internal:8080/admin"]["explored"] is True
+
+    labels = {edge["data"]["label"] for edge in payload["elements"]["edges"]}
+    assert {"has_port", "has_service", "exposes", "has_finding"} <= labels
+
+
+def test_render_html_is_self_contained(tmp_path):
+    payload = build_payload(seed(tmp_path))
+    html = render_html(payload, live=False)
+    assert "cytoscape" in html
+    assert "Cytoscape Consortium" in html  # vendored licence header
+    assert "LIVE = false" in html
+    assert "portal.internal" in html
+    assert len(html) > 100_000  # vendored library inlined
+
+
+def test_render_html_live_mode_polls(tmp_path):
+    html = render_html(build_payload(seed(tmp_path)), live=True, poll_ms=1500)
+    assert "LIVE = true" in html
+    assert "POLL_MS = 1500" in html
+    assert "graph.json" in html
+
+
+def test_static_export_via_cli(tmp_path, capsys):
+    from agent.core import viz
+
+    g = seed(tmp_path)
+    out = tmp_path / "view.html"
+    import sys
+
+    argv = sys.argv
+    try:
+        sys.argv = ["viz", "--graph", str(g.storage_path), "--out", str(out)]
+        assert viz.main() == 0
+    finally:
+        sys.argv = argv
+    assert out.exists() and "cytoscape" in out.read_text(encoding="utf-8")
+
+
+def test_http_handler_serves_page_and_json(tmp_path):
+    graph = seed(tmp_path)
+    handler = type("H", (_GraphHandler,), {"graph_path": graph.storage_path})
+    server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    port = server.server_address[1]
+    try:
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/", timeout=5) as response:
+            assert response.status == 200
+            assert b"GraphHound TRACE" in response.read()
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/graph.json", timeout=5) as response:
+            payload = json.loads(response.read())
+            assert payload["counts"]["nodes"] == 8
+    finally:
+        server.shutdown()
+        server.server_close()

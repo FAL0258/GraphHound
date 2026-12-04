@@ -1,0 +1,356 @@
+"""Interactive visualisation of the asset graph.
+
+Renders ``data/asset_graph.json`` as a single self-contained HTML page (Cytoscape is
+vendored under ``agent/core/viewer/vendor``, so it works air-gapped):
+
+    python -m agent.core.viz --out graph.html          # static snapshot
+    python -m agent.core.viz --serve 5002              # live, auto-refreshing
+    ssh -L 5002:127.0.0.1:5002 kali@<agent>            # then open on the host
+
+Visual language (mirrors the "TRACE" style): hosts cyan, ports/services olive,
+endpoints purple, findings red/amber by severity, executions grey; unexplored or
+unconfirmed nodes are dashed and dimmed, edges carry their relation as a label.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import threading
+import webbrowser
+from datetime import datetime, timezone
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any, Dict, List
+
+from agent.core import config
+from agent.core.graph import AssetGraph, NodeType, ScanStatus
+
+VENDOR_DIR = Path(__file__).resolve().parent / "viewer" / "vendor"
+CYTOSCAPE_FILE = VENDOR_DIR / "cytoscape.min.js"
+
+NODE_COLORS = {
+    "Host": "#22d3ee",
+    "Port": "#a3e635",
+    "Service": "#facc15",
+    "Endpoint": "#c084fc",
+    "Finding": "#f87171",
+    "Execution": "#64748b",
+}
+SEVERITY_COLORS = {
+    "CRITICAL": "#fb7185",
+    "HIGH": "#f97316",
+    "MEDIUM": "#facc15",
+    "LOW": "#94a3b8",
+    "INFO": "#64748b",
+}
+EDGE_LABELS = {
+    "HAS_PORT": "has_port",
+    "RUNS_SERVICE": "has_service",
+    "EXPOSES_ENDPOINT": "exposes",
+    "HAS_FINDING": "has_finding",
+    "REDIRECTS_TO": "redirects_to",
+}
+
+
+def _node_label(node_id: str, data: Dict[str, Any]) -> str:
+    node_type = data.get("node_type", "?")
+    if node_type == NodeType.HOST.value:
+        return f"host: {data.get('ip')}"
+    if node_type == NodeType.PORT.value:
+        return f"port: {data.get('port')}/{data.get('proto', 'tcp')}"
+    if node_type == NodeType.SERVICE.value:
+        bits = [str(data.get("name") or data.get("kind") or "service")]
+        if data.get("product"):
+            bits.append(str(data["product"]))
+        if data.get("version"):
+            bits.append(str(data["version"]))
+        return "service: " + ", ".join(bits)
+    if node_type == NodeType.ENDPOINT.value:
+        status = data.get("status_code")
+        path = data.get("path") or data.get("url", "")
+        return f"{path}" + (f"  [{status}]" if status is not None else "")
+    if node_type == NodeType.FINDING.value:
+        severity = str(data.get("severity") or "INFO")
+        return f"{severity.lower()}: {data.get('title', 'finding')}"
+    if node_type == NodeType.EXECUTION.value:
+        return f"exec: {data.get('tool')}"
+    return node_id
+
+
+def build_payload(graph: AssetGraph) -> Dict[str, Any]:
+    """Turn the graph into Cytoscape elements, with type/state driven styling."""
+    nodes: List[Dict[str, Any]] = []
+    edges: List[Dict[str, Any]] = []
+
+    for node_id, data in graph.graph.nodes(data=True):
+        node_type = str(data.get("node_type", "Unknown"))
+        status = data.get("status")
+        explored = status == ScanStatus.SCANNED.value
+        color = NODE_COLORS.get(node_type, "#94a3b8")
+        if node_type == NodeType.FINDING.value:
+            color = SEVERITY_COLORS.get(str(data.get("severity", "INFO")).upper(), color)
+
+        nodes.append(
+            {
+                "data": {
+                    "id": node_id,
+                    "label": _node_label(node_id, data),
+                    "type": node_type,
+                    "status": status or "unknown",
+                    "explored": explored,
+                    "color": color,
+                    "priority": data.get("priority", 0),
+                    "details": {
+                        key: value
+                        for key, value in data.items()
+                        if key in ("url", "ip", "port", "proto", "product", "version",
+                                   "status_code", "severity", "evidence", "cve", "cwe",
+                                   "tool", "target", "exit_status")
+                    },
+                }
+            }
+        )
+
+    for source, target, key, data in graph.graph.edges(keys=True, data=True):
+        relation = str(data.get("relation") or key)
+        edges.append(
+            {
+                "data": {
+                    "id": f"{source}->{target}:{relation}",
+                    "source": source,
+                    "target": target,
+                    "relation": relation,
+                    "label": EDGE_LABELS.get(relation, relation.lower()),
+                }
+            }
+        )
+
+    return {
+        "generated_at": datetime.now(timezone.utc).isoformat(),
+        "counts": {"nodes": len(nodes), "edges": len(edges)},
+        "elements": {"nodes": nodes, "edges": edges},
+        "legend": NODE_COLORS,
+    }
+
+
+HTML_TEMPLATE = """<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"/>
+<title>GraphHound · asset graph</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  body { margin:0; background:#0b0f14; color:#e5e7eb;
+         font:13px/1.4 ui-monospace,SFMono-Regular,Menlo,monospace; }
+  header { display:flex; align-items:center; gap:14px; padding:10px 16px;
+           border-bottom:1px solid #1f2937; background:#0d1117; }
+  header h1 { font-size:13px; font-weight:600; letter-spacing:.08em; margin:0;
+              color:#22d3ee; text-transform:uppercase; }
+  .pill { border:1px solid #1f2937; border-radius:999px; padding:2px 10px; color:#9ca3af; }
+  .pill b { color:#e5e7eb; font-weight:600; }
+  #status { color:#34d399; }
+  #status.stale { color:#fbbf24; }
+  #search { margin-left:auto; background:#111827; border:1px solid #1f2937;
+            color:#e5e7eb; border-radius:6px; padding:5px 9px; width:220px; }
+  #cy { position:absolute; inset:52px 260px 0 0; }
+  #side { position:absolute; top:52px; right:0; bottom:0; width:260px;
+          border-left:1px solid #1f2937; background:#0d1117; padding:12px;
+          overflow:auto; }
+  #side h2 { font-size:11px; letter-spacing:.1em; text-transform:uppercase;
+             color:#6b7280; margin:0 0 6px; }
+  #side pre { white-space:pre-wrap; word-break:break-word; color:#cbd5e1; margin:0 0 14px; }
+  #legend div { display:flex; align-items:center; gap:8px; margin:3px 0; color:#9ca3af; }
+  .dot { width:9px; height:9px; border-radius:50%; display:inline-block; }
+  .hint { color:#4b5563; }
+</style>
+</head>
+<body>
+<header>
+  <h1>GraphHound TRACE</h1>
+  <span class="pill">nodes <b id="n-count">0</b></span>
+  <span class="pill">edges <b id="e-count">0</b></span>
+  <span class="pill" id="status">loading</span>
+  <input id="search" placeholder="filter nodes…"/>
+</header>
+<div id="cy"></div>
+<aside id="side">
+  <h2>selection</h2>
+  <pre id="details" class="hint">click a node</pre>
+  <h2>legend</h2>
+  <div id="legend"></div>
+  <h2>controls</h2>
+  <pre class="hint">scroll = zoom · drag = pan · drag node = move · click = details · double-click = fit</pre>
+</aside>
+<script>__CYTOSCAPE__</script>
+<script>
+const LIVE = __LIVE__;
+const EMBEDDED = __PAYLOAD__;
+const POLL_MS = __POLL_MS__;
+
+const cy = cytoscape({
+  container: document.getElementById('cy'),
+  elements: [],
+  wheelSensitivity: 0.2,
+  style: [
+    { selector: 'node', style: {
+        'background-color': 'data(color)', 'background-opacity': 0.16,
+        'border-width': 1.5, 'border-color': 'data(color)',
+        'label': 'data(label)', 'color': '#e5e7eb', 'font-size': 10,
+        'font-family': 'ui-monospace, monospace', 'text-valign': 'center',
+        'text-halign': 'center', 'padding': '8px', 'shape': 'round-rectangle',
+        'width': 'label', 'height': 'label', 'text-wrap': 'wrap',
+        'text-max-width': '190px'
+    }},
+    { selector: 'node[explored = false]', style: {
+        'border-style': 'dashed', 'background-opacity': 0.07, 'color': '#9ca3af'
+    }},
+    { selector: 'node:selected', style: {
+        'border-width': 3, 'background-opacity': 0.35, 'color': '#ffffff'
+    }},
+    { selector: 'edge', style: {
+        'width': 1, 'line-color': '#374151', 'target-arrow-color': '#374151',
+        'target-arrow-shape': 'triangle', 'curve-style': 'bezier',
+        'label': 'data(label)', 'font-size': 8, 'color': '#6b7280',
+        'text-rotation': 'autorotate', 'text-background-color': '#0b0f14',
+        'text-background-opacity': 0.85, 'text-background-padding': '1px'
+    }},
+    { selector: 'edge:selected', style: { 'line-color': '#22d3ee',
+        'target-arrow-color': '#22d3ee', 'color': '#22d3ee' }}
+  ],
+  layout: { name: 'breadthfirst', directed: true, spacingFactor: 1.35, padding: 30 }
+});
+
+const legendEl = document.getElementById('legend');
+for (const [name, color] of Object.entries(EMBEDDED.legend || {})) {
+  const row = document.createElement('div');
+  row.innerHTML = `<span class="dot" style="background:${color}"></span>${name}`;
+  legendEl.appendChild(row);
+}
+
+function render(payload) {
+  cy.elements().remove();
+  cy.add(payload.elements);
+  cy.layout({ name: 'breadthfirst', directed: true, spacingFactor: 1.35, padding: 30 }).run();
+  document.getElementById('n-count').textContent = payload.counts.nodes;
+  document.getElementById('e-count').textContent = payload.counts.edges;
+}
+
+cy.on('tap', 'node', (event) => {
+  const d = event.target.data();
+  document.getElementById('details').textContent =
+    JSON.stringify({ id: d.id, type: d.type, status: d.status, ...d.details }, null, 2);
+});
+cy.on('dbltap', () => cy.fit(undefined, 40));
+
+document.getElementById('search').addEventListener('input', (event) => {
+  const needle = event.target.value.toLowerCase();
+  cy.nodes().forEach((node) => {
+    const hit = !needle || node.id().toLowerCase().includes(needle)
+      || String(node.data('label')).toLowerCase().includes(needle);
+    node.style('display', hit ? 'element' : 'none');
+  });
+});
+
+render(EMBEDDED);
+
+if (LIVE) {
+  const statusEl = document.getElementById('status');
+  const refresh = async () => {
+    try {
+      const response = await fetch('graph.json', { cache: 'no-store' });
+      const payload = await response.json();
+      render(payload);
+      statusEl.textContent = 'live · ' + new Date().toLocaleTimeString();
+      statusEl.className = '';
+    } catch (error) {
+      statusEl.textContent = 'stale (proxy/graph not reachable)';
+      statusEl.className = 'stale';
+    }
+  };
+  setInterval(refresh, POLL_MS);
+}
+</script>
+</body>
+</html>
+"""
+
+
+def render_html(payload: Dict[str, Any], live: bool = False, poll_ms: int = 3000) -> str:
+    """Return a self-contained HTML page (Cytoscape inlined, payload embedded)."""
+    cytoscape_js = CYTOSCAPE_FILE.read_text(encoding="utf-8") if CYTOSCAPE_FILE.exists() else ""
+    if not cytoscape_js:
+        cytoscape_js = "console.error('cytoscape.min.js missing from viewer/vendor');"
+
+    return (
+        HTML_TEMPLATE.replace("__CYTOSCAPE__", cytoscape_js)
+        .replace("__PAYLOAD__", json.dumps(payload).replace("</", "<\\/"))
+        .replace("__LIVE__", "true" if live else "false")
+        .replace("__POLL_MS__", str(int(poll_ms)))
+    )
+
+
+class _GraphHandler(BaseHTTPRequestHandler):
+    graph_path: Path = config.ASSET_GRAPH_PATH
+
+    def do_GET(self) -> None:  # noqa: N802 - http.server API
+        if self.path in ("/", "/index.html"):
+            body = render_html(build_payload(AssetGraph.load(self.graph_path)), live=True).encode()
+            content_type = "text/html; charset=utf-8"
+        elif self.path.startswith("/graph.json"):
+            body = json.dumps(build_payload(AssetGraph.load(self.graph_path))).encode()
+            content_type = "application/json"
+        else:
+            self.send_error(404)
+            return
+        self.send_response(200)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, fmt: str, *args: Any) -> None:  # silence per-request noise
+        return
+
+
+def serve(graph_path: Path, port: int, open_browser: bool = False) -> None:
+    handler = type("BoundGraphHandler", (_GraphHandler,), {"graph_path": Path(graph_path)})
+    server = ThreadingHTTPServer(("127.0.0.1", port), handler)
+    url = f"http://127.0.0.1:{port}/"
+    print(f"graph viewer: {url}  (graph: {graph_path})")
+    print(f"from the host: ssh -L {port}:127.0.0.1:{port} kali@<agent-vm>  then open {url}")
+    if open_browser:
+        threading.Timer(0.5, lambda: webbrowser.open(url)).start()
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        print("\nstopped")
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Visualise data/asset_graph.json")
+    parser.add_argument("--graph", default=str(config.ASSET_GRAPH_PATH))
+    parser.add_argument("--out", help="write a static HTML snapshot here")
+    parser.add_argument("--serve", type=int, metavar="PORT", help="serve a live view")
+    parser.add_argument("--open", action="store_true", help="open a browser (with --serve)")
+    args = parser.parse_args()
+
+    graph_path = Path(args.graph)
+    if args.serve:
+        serve(graph_path, args.serve, open_browser=args.open)
+        return 0
+
+    payload = build_payload(AssetGraph.load(graph_path))
+    if args.out:
+        out = Path(args.out)
+        out.write_text(render_html(payload), encoding="utf-8")
+        print(f"wrote {out} ({payload['counts']['nodes']} nodes, {payload['counts']['edges']} edges)")
+        return 0
+
+    parser.print_help()
+    return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
