@@ -170,3 +170,70 @@ def test_type_filters_default_to_hiding_executions(tmp_path):
     assert "never navigate into a hidden node" in html
     # search and type filters share one code path
     assert "searchTerm = event.target.value" in html and "applyFilters();" in html
+
+
+def test_source_metadata_marks_log_vs_current(tmp_path):
+    from agent.core.viz import payload_from_path
+
+    log = tmp_path / "asset_graph.json"
+    seed_graph = seed(tmp_path)
+    log.write_text(seed_graph.storage_path.read_text())  # v2 file is valid for both
+
+    current = tmp_path / "current_graph.json"
+    current.write_text(seed_graph.storage_path.read_text())
+
+    log_payload = payload_from_path(log, {"kind": "log", "path": str(log)})
+    current_payload = payload_from_path(current, {"kind": "current", "path": str(current)})
+    assert log_payload["source"]["kind"] == "log"
+    assert current_payload["source"]["kind"] == "current"
+    # the pill is driven from the payload, not hardcoded
+    html = render_html(current_payload)
+    assert 'id="source-pill"' in html
+    assert "EMBEDDED.source.kind" in html
+
+
+def test_cli_source_selects_the_right_file(tmp_path, monkeypatch, capsys):
+    from agent.core import config, viz
+
+    # log: v3 store with one engagement; current: a plain graph
+    from agent.core.scope import ScopeStore
+
+    log = tmp_path / "asset_graph.json"
+    store = ScopeStore(log)
+    store.graph_for(f"{config.TARGET_VM_IP}:40565").add_port(config.TARGET_VM_IP, 80)
+    store.save()
+
+    current = tmp_path / "current_graph.json"
+    single = AssetGraph(storage_path=current)
+    single.add_port(config.TARGET_VM_IP, 8080)
+    single.save()
+
+    monkeypatch.setattr(config, "ASSET_GRAPH_PATH", log)
+    monkeypatch.setattr(config, "CURRENT_GRAPH_PATH", current)
+
+    import sys
+
+    argv = sys.argv
+    try:
+        out_log = tmp_path / "log.html"
+        sys.argv = ["viz", "--out", str(out_log)]
+        assert viz.main() == 0
+        assert '"kind": "log"' in out_log.read_text() or "kind: log" in out_log.read_text()
+
+        out_current = tmp_path / "current.html"
+        sys.argv = ["viz", "--source", "current", "--out", str(out_current)]
+        assert viz.main() == 0
+        body = out_current.read_text()
+        assert '"kind": "current"' in body
+
+        out_alias = tmp_path / "alias.html"
+        sys.argv = ["viz", "--current", "--out", str(out_alias)]
+        assert viz.main() == 0
+        assert '"kind": "current"' in out_alias.read_text()
+
+        out_custom = tmp_path / "custom.html"
+        sys.argv = ["viz", "--graph", str(current), "--out", str(out_custom)]
+        assert viz.main() == 0
+        assert '"kind": "custom"' in out_custom.read_text()
+    finally:
+        sys.argv = argv

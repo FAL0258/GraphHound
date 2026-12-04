@@ -78,7 +78,7 @@ def _node_label(node_id: str, data: Dict[str, Any]) -> str:
     return node_id
 
 
-def payload_from_path(path: str | Path) -> Dict[str, Any]:
+def payload_from_path(path: str | Path, source: Dict[str, Any] | None = None) -> Dict[str, Any]:
     """Build a payload from either a v2 graph file or a v3 engagement store."""
     target = Path(path)
     try:
@@ -88,8 +88,12 @@ def payload_from_path(path: str | Path) -> Dict[str, Any]:
     if isinstance(raw, dict) and "engagements" in raw:
         from agent.core.scope import ScopeStore
 
-        return build_store_payload(ScopeStore.load(target))
-    return build_payload(AssetGraph.load(target))
+        payload = build_store_payload(ScopeStore.load(target))
+    else:
+        payload = build_payload(AssetGraph.load(target))
+    if source:
+        payload["source"] = dict(source)
+    return payload
 
 
 def build_store_payload(store) -> Dict[str, Any]:
@@ -267,6 +271,7 @@ HTML_TEMPLATE = """<!doctype html>
   <h1>GraphHound TRACE</h1>
   <span class="pill">nodes <b id="n-count">0</b></span>
   <span class="pill">edges <b id="e-count">0</b></span>
+  <span class="pill" id="source-pill" title=""></span>
   <span class="pill" id="status"></span>
   <select id="scope-picker" hidden></select>
   <input id="search" placeholder="filter nodes…"/>
@@ -670,6 +675,12 @@ document.getElementById('types-surface').addEventListener('click', () => {
 
 render(EMBEDDED);
 
+const sourcePill = document.getElementById('source-pill');
+if (EMBEDDED.source) {
+  sourcePill.textContent = `source: ${EMBEDDED.source.kind}`;
+  sourcePill.title = EMBEDDED.source.path || '';
+}
+
 const statusEl = document.getElementById('status');
 const stamp = (iso) => {
   const when = new Date(iso);
@@ -719,13 +730,16 @@ def render_html(payload: Dict[str, Any], live: bool = False, poll_ms: int = 3000
 
 class _GraphHandler(BaseHTTPRequestHandler):
     graph_path: Path = config.ASSET_GRAPH_PATH
+    source: Dict[str, Any] = {}
 
     def do_GET(self) -> None:  # noqa: N802 - http.server API
         if self.path in ("/", "/index.html"):
-            body = render_html(payload_from_path(self.graph_path), live=True).encode()
+            body = render_html(
+                payload_from_path(self.graph_path, self.source), live=True
+            ).encode()
             content_type = "text/html; charset=utf-8"
         elif self.path.startswith("/graph.json"):
-            body = json.dumps(payload_from_path(self.graph_path)).encode()
+            body = json.dumps(payload_from_path(self.graph_path, self.source)).encode()
             content_type = "application/json"
         else:
             self.send_error(404)
@@ -740,11 +754,21 @@ class _GraphHandler(BaseHTTPRequestHandler):
         return
 
 
-def serve(graph_path: Path, port: int, open_browser: bool = False) -> None:
-    handler = type("BoundGraphHandler", (_GraphHandler,), {"graph_path": Path(graph_path)})
+def serve(
+    graph_path: Path,
+    port: int,
+    open_browser: bool = False,
+    source: Dict[str, Any] | None = None,
+) -> None:
+    source = source or {"kind": "custom", "path": str(graph_path)}
+    handler = type(
+        "BoundGraphHandler",
+        (_GraphHandler,),
+        {"graph_path": Path(graph_path), "source": dict(source)},
+    )
     server = ThreadingHTTPServer(("127.0.0.1", port), handler)
     url = f"http://127.0.0.1:{port}/"
-    print(f"graph viewer: {url}  (graph: {graph_path})")
+    print(f"graph viewer: {url}  (source: {source.get('kind')} -> {graph_path})")
     print(f"from the host: ssh -L {port}:127.0.0.1:{port} kali@<agent-vm>  then open {url}")
     if open_browser:
         threading.Timer(0.5, lambda: webbrowser.open(url)).start()
@@ -755,32 +779,51 @@ def serve(graph_path: Path, port: int, open_browser: bool = False) -> None:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Visualise data/asset_graph.json")
+    parser = argparse.ArgumentParser(
+        description="Visualise the asset graph (log or current state)"
+    )
     parser.add_argument(
         "--graph",
-        default=str(config.ASSET_GRAPH_PATH),
-        help="log file (default) — use --current for the active state",
+        default=None,
+        help="explicit graph file (overrides --source)",
+    )
+    parser.add_argument(
+        "--source",
+        choices=["log", "current"],
+        default=None,
+        help="log (default): every engagement from data/asset_graph.json; "
+        "current: the active state from data/current_graph.json",
     )
     parser.add_argument(
         "--current",
         action="store_true",
-        help="render the active state file (data/current_graph.json) instead of the log",
+        help="alias for --source current",
     )
     parser.add_argument("--out", help="write a static HTML snapshot here")
     parser.add_argument("--serve", type=int, metavar="PORT", help="serve a live view")
     parser.add_argument("--open", action="store_true", help="open a browser (with --serve)")
     args = parser.parse_args()
 
-    graph_path = Path(config.CURRENT_GRAPH_PATH if args.current else args.graph)
+    if args.graph:
+        graph_path, kind = Path(args.graph), "custom"
+    elif args.current or args.source == "current":
+        graph_path, kind = Path(config.CURRENT_GRAPH_PATH), "current"
+    else:
+        graph_path, kind = Path(config.ASSET_GRAPH_PATH), "log"
+    source = {"kind": kind, "path": str(graph_path), "label": f"{kind} · {graph_path.name}"}
+
     if args.serve:
-        serve(graph_path, args.serve, open_browser=args.open)
+        serve(graph_path, args.serve, open_browser=args.open, source=source)
         return 0
 
-    payload = payload_from_path(graph_path)
+    payload = payload_from_path(graph_path, source)
     if args.out:
         out = Path(args.out)
         out.write_text(render_html(payload), encoding="utf-8")
-        print(f"wrote {out} ({payload['counts']['nodes']} nodes, {payload['counts']['edges']} edges)")
+        print(
+            f"wrote {out} ({payload['counts']['nodes']} nodes, "
+            f"{payload['counts']['edges']} edges, source: {kind})"
+        )
         return 0
 
     parser.print_help()

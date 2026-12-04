@@ -123,8 +123,8 @@ python -m agent.core.graph_cli scopes               # reads the log (all engagem
 python -m agent.core.graph_cli lookup --host 192.168.87.20
 
 # 4. viewer: hot state vs full log
-python -m agent.core.viz --current --serve 5002     # active state only (no scope selector)
-python -m agent.core.viz --serve 5002               # full log with the scope selector
+python -m agent.core.viz --source current --serve 5002   # active state only (no scope selector)
+python -m agent.core.viz --serve 5002                     # full log with the scope selector
 #    on the host: ssh -L 5002:127.0.0.1:5002 kali@192.168.87.10
 
 # 5. reset when *you* decide
@@ -271,9 +271,15 @@ relations.
 
 | Command | Result |
 |---|---|
-| `python -m agent.core.viz --out graph.html` | one self-contained HTML file (Cytoscape inlined, payload embedded) — portable, works air-gapped |
-| `python -m agent.core.viz --serve 5002` | live view on `127.0.0.1:5002`, re-reads the graph every 3 s |
-| `python -m agent.core.viz --graph <path>` | render a specific graph file (default `data/asset_graph.json`) |
+| `python -m agent.core.viz --out graph.html` | static snapshot of the **log** (all engagements), self-contained HTML |
+| `python -m agent.core.viz --source current --out graph.html` | static snapshot of the **active state** (`data/current_graph.json`) |
+| `python -m agent.core.viz --serve 5002` | live view of the log on `127.0.0.1:5002`, re-reads every 3 s |
+| `python -m agent.core.viz --source current --serve 5002` | live view of the active state only |
+| `python -m agent.core.viz --graph <path>` | explicit file (overrides `--source`); label shows `custom` |
+
+`--current` is an alias for `--source current`. The header pill reports which source is on
+screen (`log`, `current`, `custom`) with the file path on hover, so a saved snapshot can
+never be mistaken for live state.
 
 ```bash
 # snapshot after a run, or per turn to keep an epoch trail
