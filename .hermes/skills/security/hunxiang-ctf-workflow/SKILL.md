@@ -7,7 +7,7 @@ license: MIT
 metadata:
   hermes:
     tags: [CTF, Hunxiang, Workflow, Security, Orchestration]
-    related_skills: [ctf-web-exploitation]
+    related_skills: [pentest-skill, graphhound-state]
 ---
 
 # Hunxiang CTF Challenge Workflow
@@ -54,10 +54,11 @@ state store holds the concrete values.
   submit_flag, view_hint. All are deferred tools — load their schemas with
   `tool_describe` before first use in a session.
 - `kali-mcp` MCP server connected; its Kali host can reach the challenge subnet. Assume
-  every challenge target lives at 192.168.87.20 on the per-instance port returned by
-  start_challenge.
-- Probe/exploit scripts: create with `write_file` under /home/kali/scripts/ (e.g. ch_<CODE>.py)
-  and run through kali-mcp `execute_command` — the Kali host shares that filesystem.
+  every challenge target is the entrypoint (address plus per-instance port) returned by
+  start_challenge; never substitute a local address.
+- Probe scripts: create with `write_file` in a shared scripts directory the execution host
+  can read (e.g. ch_<CODE>.py) and run through kali-mcp `execute_command` — the Kali host
+  shares that filesystem.
 
 ## How to Run
 
@@ -106,7 +107,7 @@ exhausted, report counts and ask the user before advancing.
    via execute_command. The challenge description usually names the vulnerability class —
    target it directly before any broad scan burns the budget. Run directory/endpoint
    discovery through the server-side kali tools (gobuster_scan with -t 50; ffuf via
-   execute_command for payload/param fuzzing) — hand-rolled Python request loops are for
+   execute_command for parameter fuzzing) — hand-rolled Python request loops are for
    targeted probes only.
 4. Exploit with kali tooling or custom scripts. Switch vectors after ~5 minutes without
    new information.
@@ -181,7 +182,7 @@ flag_count, and no instance is left running for a finished or failed challenge.
 
 ## References
 
+- State queries, delta semantics and guard advisories: `graphhound-state` skill.
 - Tool inventory, environment quirks and per-vulnerability-class notes live outside this
-  skill (`pentest-skill` module). Keep this file
-  free of them.
+  skill (`pentest-skill` module). Keep this file free of them.
 - Helper: scripts/level_status.py <saved-response-file> [level] — parses a truncated or spilled list_challenges result (the tool result shows its full-result file path) and prints current level, solved/unsolved counts, and the next unsolved codes in order.

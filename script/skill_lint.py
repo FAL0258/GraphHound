@@ -81,10 +81,10 @@ REQUIRED_SECTIONS = {
     "When to Use": r"(?im)^#{2,3}\s*when to use",
     "Prerequisites": r"(?im)^#{2,3}\s*prerequisites",
     "Lifecycle": r"(?im)^#{2,3}\s*lifecycle|^#{2,3}\s*procedure",
-    "State": r"(?im)^#{2,3}\s*state",
-    "Budgets/Timeouts": r"(?im)^#{2,3}\s*(?:budgets|timeouts|retries)",
-    "Failure/Escalation": r"(?im)^#{2,3}\s*(?:failure|escalation)",
-    "Anti-patterns": r"(?im)^#{2,3}\s*anti-patterns",
+    "State": r"(?im)^#{2,3}\s*(?:\d+[.)]\s*)?(?:ephemeral\s+)?state",
+    "Budgets/Timeouts": r"(?im)^#{2,3}\s*(?:\d+[.)]\s*)?(?:budgets|timeouts|retries)",
+    "Failure/Escalation": r"(?im)^#{2,3}\s*(?:\d+[.)]\s*)?(?:failure|escalation)",
+    "Anti-patterns": r"(?im)^#{2,3}\s*(?:\d+[.)]\s*)?anti-patterns",
     "Verification": r"(?im)^#{2,3}\s*verification",
 }
 

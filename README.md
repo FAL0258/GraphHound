@@ -140,6 +140,31 @@ archive is written under `runs/`.
 For the agent's skill: read state with `graph_cli snapshot|lookup` (or
 `data/current_graph.json`), never the log; the log is for post-run review and the viewer.
 
+## Agent Skills (three layers, no overlap)
+
+The agent's behaviour lives in `.hermes/skills/` (versioned with the code) and is split so
+each file has one owner:
+
+| Skill | Owns | Never contains |
+|---|---|---|
+| `hunxiang-ctf-workflow` | run lifecycle: ordering, budgets, hints, submission, escalation | state/interface detail, exploitation technique, target data |
+| `graphhound-state` | the state contract: which file is authoritative, delta semantics, guard advisories (`BUDGET` / `REPEAT` / `SURFACE`), state queries, retry rules | run ordering, exploitation technique, target data |
+| `pentest-skill` | reusable assessment technique by vulnerability class | process rules, state interface, target data |
+
+The split matters: `graphhound-state` is mode-agnostic (it works the same for HunXiang
+`challenge` runs and HTB-style `engagement` runs), so workflow changes never have to touch
+the state contract, and vice versa.
+
+```
+python script/skill_lint.py            # workflow skill: 0 errors / 0 warnings
+python script/skill_lint.py --strict   # also fail on tool/recipe detail
+```
+
+The linter rejects concrete IPs, URLs, `host:port`, absolute paths, credentials and CVE
+ids in a `SKILL.md`, warns on recipe/tool detail, and requires the lifecycle sections
+(When to Use, Prerequisites, Lifecycle, State, Budgets, Failure/Escalation,
+Anti-patterns, Verification). Reference files are exempt from the structural checks.
+
 ## Restore & Bring-Up Procedure (every evaluation run)
 
 Hermes is reset by **restoring the clean VM snapshot** (no in-guest wipe script); GraphHound's own runtime state lives in `~/GraphHound/data/` and is wiped with `./reset-run.sh`.
