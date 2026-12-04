@@ -160,7 +160,6 @@ SSH into the **Agent VM** (`ssh kali@192.168.87.10`) using `tmux` or separate ta
    # Transport overrides: GRAPHOUND_UPSTREAM_MODE=auto|streamable|sse
    #                      GRAPHOUND_UPSTREAM_SSE_PATH=/sse
    # Modes:               --mode engagement|challenge   (or GRAPHOUND_MODE)
-   # Multi-port window:   --challenge-window SECONDS    (0 = strict per-port)
    # Shape override:      GRAPHOUND_SCOPE_MODE=auto|instance|host
    # Legacy switch:       GRAPHOUND_SCOPING=1  (equivalent to --mode challenge)
    ```

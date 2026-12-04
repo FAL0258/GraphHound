@@ -273,24 +273,6 @@ def test_mode_challenge_isolates_and_projects_the_active_graph(tmp_path, monkeyp
     assert projection["graph"]["nodes"]
 
 
-def test_challenge_window_folds_multiport_instances(tmp_path, monkeypatch):
-    monkeypatch.setattr(config, "CURRENT_GRAPH_PATH", tmp_path / "current.json")
-    app = create_app(
-        upstream_transport=Upstream().transport(),
-        graph_path=tmp_path / "graph.json",
-        run_events_path=str(tmp_path / "events.jsonl"),
-        proxy_mode="challenge",
-        challenge_window=600,
-    )
-    post(app, "/api/tools/nmap", nmap_payload(f"{HOST}:40565"))
-    post(app, "/api/tools/nmap", nmap_payload(f"{HOST}:40580"))
-
-    log = json.loads((tmp_path / "graph.json").read_text())
-    assert len(log["engagements"]) == 1
-    (engagement,) = log["engagements"].values()
-    assert set(engagement["targets"]) == {f"{HOST}:40565", f"{HOST}:40580"}
-
-
 def test_engagement_mode_also_writes_the_current_state_file(tmp_path, monkeypatch):
     current = tmp_path / "current_graph.json"
     monkeypatch.setattr(config, "CURRENT_GRAPH_PATH", current)
@@ -309,3 +291,28 @@ def test_engagement_mode_also_writes_the_current_state_file(tmp_path, monkeypatc
     # engagement mode keeps log and state in sync (same content, two roles)
     log = json.loads((tmp_path / "graph.json").read_text())
     assert len(log["graph"]["nodes"]) == len(projection["graph"]["nodes"])
+
+
+def test_challenge_window_is_deprecated_but_accepted():
+    from agent.core.roe_proxy import strategy_deprecation_notice
+
+    assert strategy_deprecation_notice(None) is None
+    notice = strategy_deprecation_notice(600)
+    assert notice and "deprecated" in notice and "ignored" in notice
+    assert "--mode engagement" in notice
+
+
+def test_challenge_mode_is_strict_per_port(tmp_path, monkeypatch):
+    """No window: two published ports are two challenges, by design."""
+    monkeypatch.setattr(config, "CURRENT_GRAPH_PATH", tmp_path / "current.json")
+    app = create_app(
+        upstream_transport=Upstream().transport(),
+        graph_path=tmp_path / "graph.json",
+        run_events_path=str(tmp_path / "events.jsonl"),
+        proxy_mode="challenge",
+    )
+    post(app, "/api/tools/nmap", nmap_payload(f"{HOST}:40565"))
+    post(app, "/api/tools/nmap", nmap_payload(f"{HOST}:40580"))
+
+    log = json.loads((tmp_path / "graph.json").read_text())
+    assert sorted(log["engagements"]) == [f"{HOST}:40565", f"{HOST}:40580"]

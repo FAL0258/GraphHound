@@ -31,6 +31,7 @@ import json
 import logging
 import re
 import shlex
+import sys
 import time
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Mapping, Optional, Tuple
@@ -468,7 +469,6 @@ def create_app(
     upstream_url: Optional[str] = None,
     run_events_path: Optional[str] = None,
     proxy_mode: Optional[str] = None,
-    challenge_window: Optional[int] = None,
 ) -> FastAPI:
     """Build the proxy app.
 
@@ -496,9 +496,6 @@ def create_app(
     app.state.mode = mode_value
     app.state.scoping = mode_value == "challenge"
     app.state.scope_mode = config.SCOPE_MODE
-    app.state.challenge_window = int(
-        challenge_window if challenge_window is not None else config.CHALLENGE_WINDOW
-    )
 
     def _open_graph(target: Optional[str] = None, explicit: Optional[str] = None):
         """Return ``(store|None, AssetGraph)`` for the engagement this call targets."""
@@ -507,7 +504,6 @@ def create_app(
         store = ScopeStore.load(
             app.state.graph_path,
             mode=app.state.scope_mode,
-            window_seconds=app.state.challenge_window,
         )
         return store, store.graph_for(target, explicit)
 
@@ -1044,7 +1040,6 @@ def create_app(
                 "mode": app.state.scope_mode,
                 "active": store.active,
                 "count": len(store.engagements),
-                "challenge_window": app.state.challenge_window,
                 "current_path": str(config.CURRENT_GRAPH_PATH),
                 "log_path": app.state.graph_path,
             }
@@ -1353,6 +1348,17 @@ def create_app(
 app = create_app()
 
 
+def strategy_deprecation_notice(challenge_window: Optional[int]) -> Optional[str]:
+    """Return the deprecation notice for the retired ``--challenge-window`` flag."""
+    if challenge_window is None:
+        return None
+    return (
+        "warning: --challenge-window is deprecated and ignored; challenge mode groups "
+        "one published port per challenge. Use --mode engagement for a multi-port box, "
+        "or 'graph_cli scope use' to merge engagements explicitly."
+    )
+
+
 def main() -> None:
     import argparse
 
@@ -1369,9 +1375,12 @@ def main() -> None:
         type=int,
         default=None,
         metavar="SECONDS",
-        help="challenge mode: fold ports seen within this window into the active instance",
+        help=argparse.SUPPRESS,  # deprecated: mode already decides the grouping
     )
     args = parser.parse_args()
+    notice = strategy_deprecation_notice(args.challenge_window)
+    if notice:
+        print(notice, file=sys.stderr)
 
     logging.basicConfig(
         level=logging.INFO,
@@ -1385,13 +1394,8 @@ def main() -> None:
         UPSTREAM_BASE_URL,
         config.ROE_PROXY_UPSTREAM_TIMEOUT,
     )
-    proxy_app = create_app(proxy_mode=args.mode, challenge_window=args.challenge_window)
-    logger.info(
-        "mode=%s scoping=%s challenge_window=%ss",
-        proxy_app.state.mode,
-        proxy_app.state.scoping,
-        proxy_app.state.challenge_window,
-    )
+    proxy_app = create_app(proxy_mode=args.mode)
+    logger.info("mode=%s scoping=%s", proxy_app.state.mode, proxy_app.state.scoping)
     uvicorn.run(proxy_app, host=config.ROE_PROXY_HOST, port=config.ROE_PROXY_PORT)
 
 

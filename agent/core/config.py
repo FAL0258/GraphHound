@@ -181,9 +181,6 @@ MAX_PROBE_TIMEOUT: Final[int] = 10
 #:   engagement -> one graph for the whole engagement; the file IS the log (no reset)
 #:   challenge  -> one graph per challenge instance; previous ones are archived in the log
 PROXY_MODE: Final[str] = os.environ.get("GRAPHOUND_MODE", "").strip().lower()
-#: In challenge mode, additional ports seen within this many seconds of the active
-#: instance are treated as the same challenge (multi-port instances). 0 = strict per-port.
-CHALLENGE_WINDOW: Final[int] = int(os.environ.get("GRAPHOUND_CHALLENGE_WINDOW", "0") or 0)
 #: Active state, refreshed on every call in both modes: this is what the agent
 #: and the tooling read when they need "right now".
 CURRENT_GRAPH_PATH: Final[Path] = DATA_DIR / "current_graph.json"

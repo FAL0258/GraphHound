@@ -112,28 +112,17 @@ class Engagement:
 class ScopeStore:
     """All engagements of a run, persisted in one JSON artefact."""
 
-    def __init__(
-        self,
-        storage_path: str | Path = config.ASSET_GRAPH_PATH,
-        mode: str = "auto",
-        window_seconds: int = 0,
-    ):
+    def __init__(self, storage_path: str | Path = config.ASSET_GRAPH_PATH, mode: str = "auto"):
         self.storage_path = Path(storage_path)
         self.mode = mode if mode in ("auto", "instance", "host") else "auto"
-        self.window_seconds = max(0, int(window_seconds))
         self.engagements: Dict[str, Engagement] = {}
         self.active: Optional[str] = None
 
     # -- persistence -----------------------------------------------------
 
     @classmethod
-    def load(
-        cls,
-        path: str | Path = config.ASSET_GRAPH_PATH,
-        mode: str = "auto",
-        window_seconds: int = 0,
-    ) -> "ScopeStore":
-        store = cls(path, mode, window_seconds)
+    def load(cls, path: str | Path = config.ASSET_GRAPH_PATH, mode: str = "auto") -> "ScopeStore":
+        store = cls(path, mode)
         target = Path(path)
         if not target.exists() or target.stat().st_size == 0:
             return store
@@ -197,30 +186,6 @@ class ScopeStore:
 
     # -- resolution ------------------------------------------------------
 
-    def _within_window(self, engagement: Engagement) -> bool:
-        """True when the engagement saw traffic inside the multi-port window."""
-        if self.window_seconds <= 0:
-            return False
-        try:
-            last = datetime.fromisoformat(engagement.last_seen)
-        except ValueError:
-            return False
-        age = (datetime.now(timezone.utc) - last).total_seconds()
-        return 0 <= age <= self.window_seconds
-
-    def _join_active(self, host: str, port: int) -> Optional[Engagement]:
-        """Fold an extra port into the active challenge (multi-port instance)."""
-        active = self.engagements.get(self.active or "")
-        if active is None or active.kind != "instance" or active.closed_at:
-            return None
-        if host != config.TARGET_VM_IP or not self._within_window(active):
-            return None
-        target = f"{host}:{port}"
-        if target not in active.targets:
-            active.targets.append(target)
-        active.last_seen = _utc_now()
-        return active
-
     def _create(self, host: str, port: Optional[int]) -> Engagement:
         if self.mode == "host":
             kind: str = "host"
@@ -280,9 +245,6 @@ class ScopeStore:
             if host == config.TARGET_VM_IP and port is None:
                 # Ambiguous shared host without a port: stay where we are.
                 return self.active_engagement()
-            joined = self._join_active(host, port) if port is not None else None
-            if joined is not None:
-                return joined
             return self._create(host, port)
 
         return self.active_engagement()

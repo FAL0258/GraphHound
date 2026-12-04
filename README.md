@@ -81,9 +81,8 @@ files, the event ledger and dossiers). `./reset-run.sh --keep-history` copies th
 | `challenge` | independent challenges (HunXiang) | the active challenge only | every challenge, archived as engagements |
 
 ```bash
-python -m agent.core.roe_proxy --mode challenge                          # HunXiang
-python -m agent.core.roe_proxy --mode challenge --challenge-window 600   # multi-port instances
-python -m agent.core.roe_proxy --mode engagement                         # HTB-style box
+python -m agent.core.roe_proxy --mode challenge    # HunXiang: one published port per challenge
+python -m agent.core.roe_proxy --mode engagement   # HTB-style box: every port/vhost of one target
 ```
 
 Scope resolution is automatic from the target of each call — the agent never sets, switches
@@ -93,12 +92,18 @@ or resets a scope:
 |---|---|
 | `192.168.87.20:<published_port>` | `instance`, key `ip:port` (one per challenge) |
 | any other host / CIDR | `host`, key `ip` (ports and vhosts stay correlated) |
-| extra port within `--challenge-window` seconds of the active instance | folded into that instance |
 | target-less command (`python3 x.py`) | sticky: stays in the active engagement |
 | explicit `scope` in the payload / `graph_cli scope use` | as given |
 
 `GRAPHOUND_SCOPE_MODE=instance|host` forces one shape if a range does not fit the rule; a v2
 single-graph file is migrated into a `legacy` engagement the first time challenge mode runs.
+
+A challenge that publishes **several** ports is not guessed at: the mode is the decision.
+Run that challenge with `--mode engagement` (one graph for the box) or merge engagements
+explicitly with `graph_cli scope use`. The authoritative fix is the optional
+`hunxiang-http` proxy, which would hand us the instance id and its full entrypoint list.
+`--challenge-window` is deprecated and ignored; it is still accepted so old runbooks do not
+break.
 
 ### Verify it works
 
