@@ -467,6 +467,8 @@ def create_app(
     upstream_mode: Optional[str] = None,
     upstream_url: Optional[str] = None,
     run_events_path: Optional[str] = None,
+    proxy_mode: Optional[str] = None,
+    challenge_window: Optional[int] = None,
 ) -> FastAPI:
     """Build the proxy app.
 
@@ -488,14 +490,25 @@ def create_app(
     app.state.sse_client = None
     app.state.sse_lock = asyncio.Lock()
     app.state.run_events_path = str(run_events_path or config.RUN_EVENTS_PATH)
-    app.state.scoping = bool(config.SCOPING_ENABLED)
+    mode_value = (proxy_mode or config.PROXY_MODE or "").strip().lower()
+    if mode_value not in ("engagement", "challenge"):
+        mode_value = "challenge" if config.SCOPING_ENABLED else "engagement"
+    app.state.mode = mode_value
+    app.state.scoping = mode_value == "challenge"
     app.state.scope_mode = config.SCOPE_MODE
+    app.state.challenge_window = int(
+        challenge_window if challenge_window is not None else config.CHALLENGE_WINDOW
+    )
 
     def _open_graph(target: Optional[str] = None, explicit: Optional[str] = None):
         """Return ``(store|None, AssetGraph)`` for the engagement this call targets."""
         if not app.state.scoping:
             return None, AssetGraph.load(app.state.graph_path)
-        store = ScopeStore.load(app.state.graph_path, mode=app.state.scope_mode)
+        store = ScopeStore.load(
+            app.state.graph_path,
+            mode=app.state.scope_mode,
+            window_seconds=app.state.challenge_window,
+        )
         return store, store.graph_for(target, explicit)
 
     def _commit_graph(store, graph: AssetGraph) -> None:
@@ -503,6 +516,10 @@ def create_app(
             graph.save(app.state.graph_path)
         else:
             store.save()
+            # Projection: the "current state engine file" always holds only the
+            # active challenge, so it can be inspected/reset independently of the log.
+            if app.state.mode == "challenge":
+                graph.save(config.CURRENT_CHALLENGE_PATH)
     # Identical impossible commands should not be retried blindly.
     app.state.budget_refusals: Dict[str, int] = {}
 
@@ -1024,13 +1041,16 @@ def create_app(
             graph = store.graph_for()
             scope_payload = {
                 "enabled": True,
+                "proxy_mode": app.state.mode,
                 "mode": app.state.scope_mode,
                 "active": store.active,
                 "count": len(store.engagements),
+                "challenge_window": app.state.challenge_window,
+                "current_path": str(config.CURRENT_CHALLENGE_PATH),
             }
         else:
             graph = AssetGraph.load(app.state.graph_path)
-            scope_payload = {"enabled": False, "mode": app.state.scope_mode}
+            scope_payload = {"enabled": False, "proxy_mode": app.state.mode}
         snapshot = graph.get_prompt_snapshot(top_k=1)
         return {
             "status": "ok",
@@ -1334,6 +1354,25 @@ app = create_app()
 
 
 def main() -> None:
+    import argparse
+
+    parser = argparse.ArgumentParser(description="GraphHound RoE proxy")
+    parser.add_argument(
+        "--mode",
+        choices=["engagement", "challenge"],
+        default=None,
+        help="engagement: one graph for the whole run (log == state); "
+        "challenge: one graph per challenge, previous ones archived",
+    )
+    parser.add_argument(
+        "--challenge-window",
+        type=int,
+        default=None,
+        metavar="SECONDS",
+        help="challenge mode: fold ports seen within this window into the active instance",
+    )
+    args = parser.parse_args()
+
     logging.basicConfig(
         level=logging.INFO,
         format="%(asctime)s %(levelname)s %(name)s %(message)s",
@@ -1346,7 +1385,14 @@ def main() -> None:
         UPSTREAM_BASE_URL,
         config.ROE_PROXY_UPSTREAM_TIMEOUT,
     )
-    uvicorn.run(app, host=config.ROE_PROXY_HOST, port=config.ROE_PROXY_PORT)
+    proxy_app = create_app(proxy_mode=args.mode, challenge_window=args.challenge_window)
+    logger.info(
+        "mode=%s scoping=%s challenge_window=%ss",
+        proxy_app.state.mode,
+        proxy_app.state.scoping,
+        proxy_app.state.challenge_window,
+    )
+    uvicorn.run(proxy_app, host=config.ROE_PROXY_HOST, port=config.ROE_PROXY_PORT)
 
 
 if __name__ == "__main__":

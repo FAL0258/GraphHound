@@ -223,3 +223,69 @@ def test_viewer_merges_scopes_and_exposes_a_selector(tmp_path):
     assert 'id="scope-picker"' in html
     assert "populateScopes" in html
     assert "currentScope" in html
+
+
+# ---------------------------------------------------------------------------
+# proxy --mode semantics
+# ---------------------------------------------------------------------------
+
+
+def test_mode_engagement_is_a_single_accumulating_file(tmp_path):
+    app = create_app(
+        upstream_transport=Upstream().transport(),
+        graph_path=tmp_path / "graph.json",
+        run_events_path=str(tmp_path / "events.jsonl"),
+        proxy_mode="engagement",
+    )
+    assert app.state.mode == "engagement" and app.state.scoping is False
+
+    post(app, "/api/tools/nmap", nmap_payload(f"{HOST}:40565"))
+    post(app, "/api/tools/nmap", nmap_payload(f"{HOST}:46411"))
+
+    raw = json.loads((tmp_path / "graph.json").read_text())
+    assert "engagements" not in raw          # one graph == the log
+    ports = {node["port"] for node in raw["graph"]["nodes"] if node.get("port")}
+    assert {40565, 46411} <= ports             # both challenges accumulated in one graph
+    assert raw["action_ledger"]              # history kept in one place
+
+
+def test_mode_challenge_isolates_and_projects_the_active_graph(tmp_path, monkeypatch):
+    current = tmp_path / "current_challenge.json"
+    monkeypatch.setattr(config, "CURRENT_CHALLENGE_PATH", current)
+
+    app = create_app(
+        upstream_transport=Upstream().transport(),
+        graph_path=tmp_path / "graph.json",
+        run_events_path=str(tmp_path / "events.jsonl"),
+        proxy_mode="challenge",
+    )
+    assert app.state.mode == "challenge" and app.state.scoping is True
+
+    post(app, "/api/tools/nmap", nmap_payload(f"{HOST}:40565"))
+    post(app, "/api/tools/nmap", nmap_payload(f"{HOST}:46411"))
+
+    log = json.loads((tmp_path / "graph.json").read_text())
+    assert sorted(log["engagements"]) == [f"{HOST}:40565", f"{HOST}:46411"]
+
+    assert current.exists()
+    projection = json.loads(current.read_text())
+    assert projection["version"] == "2.0"       # plain graph, easy to inspect/reset
+    assert projection["graph"]["nodes"]
+
+
+def test_challenge_window_folds_multiport_instances(tmp_path, monkeypatch):
+    monkeypatch.setattr(config, "CURRENT_CHALLENGE_PATH", tmp_path / "current.json")
+    app = create_app(
+        upstream_transport=Upstream().transport(),
+        graph_path=tmp_path / "graph.json",
+        run_events_path=str(tmp_path / "events.jsonl"),
+        proxy_mode="challenge",
+        challenge_window=600,
+    )
+    post(app, "/api/tools/nmap", nmap_payload(f"{HOST}:40565"))
+    post(app, "/api/tools/nmap", nmap_payload(f"{HOST}:40580"))
+
+    log = json.loads((tmp_path / "graph.json").read_text())
+    assert len(log["engagements"]) == 1
+    (engagement,) = log["engagements"].values()
+    assert set(engagement["targets"]) == {f"{HOST}:40565", f"{HOST}:40580"}

@@ -58,34 +58,47 @@ The core engineering objectives are:
 
 ---
 
-## Engagement Scopes (multi-challenge runs)
+## Operating Modes & Engagement Scopes
 
-One artefact keeps the whole run as a log, while every tool call reads and writes only the
-**engagement** it targets. Frontier ranking, dedupe, `host_state` and the `⚠ SURFACE` hint
-never leak between independent challenges.
+The proxy runs in one of two modes, chosen at startup (`--mode` or `GRAPHOUND_MODE`):
 
-| Target shape | Engagement | Why |
-|---|---|---|
-| `192.168.87.20:<published_port>` (HunXiang) | `instance`, key `ip:port` | every challenge shares the range host; the port identifies the instance |
-| any other host / CIDR (HTB-style box) | `host`, key `ip` | ports and vhosts of one box are correlated; the box *is* the unit |
-| target-less command (`python3 x.py`) | sticky, stays in the active engagement | scripts rarely repeat the target on the command line |
-| explicit `scope` in the payload, or `graph_cli scope use` | as given | manual override for multi-port instances or named runs |
-
-Resolution is automatic from the target of each call — the agent never sets or resets a
-scope. Enable with `GRAPHOUND_SCOPING=1` (default off, so single-graph runs are
-unchanged); `GRAPHOUND_SCOPE_MODE=instance|host` forces one shape. A v2 single-graph file
-is migrated into a `legacy` engagement the first time scoping is enabled.
+| Mode | State file | Log | Use when |
+|---|---|---|---|
+| `engagement` | `data/asset_graph.json` — one graph for the whole run; **the file is the log** | same file | one box / one engagement (HTB-style): every host, port and vhost accumulates and stays correlated; no reset needed |
+| `challenge` | `data/asset_graph.json` — v3 log of all challenges; `data/current_challenge.json` — projection of the **active** challenge | the v3 log | independent challenges (HunXiang): the active state is reset per challenge, history is preserved |
 
 ```bash
-python -m agent.core.graph_cli scopes                 # every engagement: nodes, flags, actions
-python -m agent.core.graph_cli scope use 192.168.87.20:40565
-python -m agent.core.graph_cli scope export 192.168.87.20:40565 --out ch_084.json
-./reset-run.sh --keep-history                         # archive runs/<UTC>/ before wiping
+python -m agent.core.roe_proxy --mode engagement
+python -m agent.core.roe_proxy --mode challenge
+python -m agent.core.roe_proxy --mode challenge --challenge-window 600
 ```
 
-The viewer merges all engagements into one diagram with a **scope selector** in the
-header (`all scopes` or a single engagement); node ids are namespaced per scope, so
-`host:192.168.87.20` can appear once per challenge without collisions.
+**Scope resolution is automatic** — the agent never sets or resets anything. In `challenge`
+mode the unit is derived from the target of each call:
+
+| Target | Engagement |
+|---|---|
+| `192.168.87.20:<published_port>` (HunXiang) | `instance`, key `ip:port` — one subgraph per challenge |
+| any other host / CIDR (HTB box) | `host`, key `ip` — ports and vhosts stay correlated |
+| additional port seen within `--challenge-window` seconds of the active instance | folded into that instance (multi-port challenges) |
+| target-less command (`python3 x.py`) | sticky: stays in the active engagement |
+| explicit `scope` in the payload, or `graph_cli scope use` | as given |
+
+A v2 single-graph file is migrated into a `legacy` engagement the first time challenge mode
+runs, so history is never lost. `GRAPHOUND_SCOPE_MODE=instance|host` still forces one shape
+when a range does not fit the automatic rule.
+
+```bash
+python -m agent.core.graph_cli scopes                 # engagements: nodes, flags, actions
+python -m agent.core.graph_cli scope use 192.168.87.20:40565
+python -m agent.core.graph_cli scope export 192.168.87.20:40565 --out ch_084.json
+python -m agent.core.viz --serve 5002                # scope selector in the viewer header
+./reset-run.sh --keep-history                        # archive runs/<UTC>/ before wiping
+```
+
+The viewer merges all engagements into one diagram with a **scope selector**; node ids are
+namespaced per scope, so `host:192.168.87.20` can appear once per challenge without
+collisions. `--graph data/current_challenge.json` renders just the active challenge.
 
 ## Restore & Bring-Up Procedure (every evaluation run)
 

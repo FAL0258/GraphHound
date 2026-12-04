@@ -238,4 +238,4 @@ data/*.tmp
 *.swp
 *.swo
 *~
-
+data/current_challenge.json

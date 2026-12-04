@@ -177,6 +177,16 @@ MAX_SHELL_TIMEOUT: Final[int] = 240
 MAX_SCRIPT_DEADLINE: Final[int] = 180
 #: Advisory ceiling for a single HTTP probe timeout inside a script.
 MAX_PROBE_TIMEOUT: Final[int] = 10
+#: Proxy operating mode, chosen at startup (--mode / GRAPHOUND_MODE):
+#:   engagement -> one graph for the whole engagement; the file IS the log (no reset)
+#:   challenge  -> one graph per challenge instance; previous ones are archived in the log
+PROXY_MODE: Final[str] = os.environ.get("GRAPHOUND_MODE", "").strip().lower()
+#: In challenge mode, additional ports seen within this many seconds of the active
+#: instance are treated as the same challenge (multi-port instances). 0 = strict per-port.
+CHALLENGE_WINDOW: Final[int] = int(os.environ.get("GRAPHOUND_CHALLENGE_WINDOW", "0") or 0)
+#: Projection of the active challenge, refreshed on every call in challenge mode.
+CURRENT_CHALLENGE_PATH: Final[Path] = DATA_DIR / "current_challenge.json"
+
 #: Engagement scoping: one JSON artefact, one subgraph per challenge/box.
 #: Off by default so existing single-graph runs are untouched.
 SCOPING_ENABLED: Final[bool] = os.environ.get(
