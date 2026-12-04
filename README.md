@@ -281,6 +281,11 @@ relations.
 screen (`log`, `current`, `custom`) with the file path on hover, so a saved snapshot can
 never be mistaken for live state.
 
+In `--serve` mode the header also shows **`log` / `current` tabs**: switching a tab refetches
+`graph.json?source=<kind>` without restarting the server, so you can flip between the active
+challenge and the whole history while a run is in progress. The tabs are hidden in static
+exports (the file is a snapshot of one source).
+
 ```bash
 # snapshot after a run, or per turn to keep an epoch trail
 python -m agent.core.viz --out runs/epoch1/graph.html

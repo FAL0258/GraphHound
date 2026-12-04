@@ -20,8 +20,9 @@ import threading
 import webbrowser
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs, urlsplit
 from pathlib import Path
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional, Tuple
 
 from agent.core import config
 from agent.core.graph import AssetGraph, NodeType, ScanStatus
@@ -211,6 +212,12 @@ HTML_TEMPLATE = """<!doctype html>
   #status.static { color:#9ca3af; }
   #status.live { color:#34d399; }
   #status.stale { color:#fbbf24; }
+  #source-tabs { display:flex; gap:2px; border:1px solid #1f2937; border-radius:6px;
+                 padding:2px; }
+  #source-tabs button { background:transparent; border:0; color:#9ca3af; cursor:pointer;
+                        font:inherit; padding:2px 9px; border-radius:4px; }
+  #source-tabs button.active { background:#0e7490; color:#e5e7eb; }
+  #source-tabs button:hover { color:#22d3ee; }
   #scope-picker { background:#111827; border:1px solid #1f2937; color:#e5e7eb;
                   border-radius:6px; padding:4px 6px; margin-left:auto; max-width:240px; }
   #search { background:#111827; border:1px solid #1f2937;
@@ -273,6 +280,10 @@ HTML_TEMPLATE = """<!doctype html>
   <span class="pill">edges <b id="e-count">0</b></span>
   <span class="pill" id="source-pill" title=""></span>
   <span class="pill" id="status"></span>
+  <div id="source-tabs" hidden>
+    <button type="button" data-source="log">log</button>
+    <button type="button" data-source="current">current</button>
+  </div>
   <select id="scope-picker" hidden></select>
   <input id="search" placeholder="filter nodes…"/>
 </header>
@@ -687,21 +698,53 @@ const stamp = (iso) => {
   return Number.isNaN(when.getTime()) ? String(iso || 'unknown') : when.toLocaleString();
 };
 
+const tabsEl = document.getElementById('source-tabs');
+const tabButtons = tabsEl ? [...tabsEl.querySelectorAll('button')] : [];
+let currentSource = (EMBEDDED.source && EMBEDDED.source.kind) || 'log';
+
+function markTabs() {
+  tabButtons.forEach((button) => {
+    button.classList.toggle('active', button.dataset.source === currentSource);
+  });
+}
+
+async function refresh() {
+  if (!LIVE) return;
+  try {
+    const response = await fetch('graph.json?source=' + encodeURIComponent(currentSource),
+                                 { cache: 'no-store' });
+    const payload = await response.json();
+    render(payload);
+    if (payload.source) {
+      currentSource = payload.source.kind;
+      sourcePill.textContent = `source: ${payload.source.kind}`;
+      sourcePill.title = payload.source.path || '';
+      markTabs();
+    }
+    statusEl.textContent = 'live · ' + new Date().toLocaleTimeString();
+    statusEl.className = 'live';
+  } catch (error) {
+    statusEl.textContent = 'stale (graph not reachable)';
+    statusEl.className = 'stale';
+  }
+}
+
+if (LIVE && tabButtons.length) {
+  tabsEl.hidden = false;
+  markTabs();
+  tabButtons.forEach((button) => {
+    button.addEventListener('click', () => {
+      if (button.dataset.source === currentSource) return;
+      currentSource = button.dataset.source;
+      markTabs();
+      refresh();
+    });
+  });
+}
+
 if (LIVE) {
   statusEl.textContent = 'fetching…';
   statusEl.className = '';
-  const refresh = async () => {
-    try {
-      const response = await fetch('graph.json', { cache: 'no-store' });
-      const payload = await response.json();
-      render(payload);
-      statusEl.textContent = 'live · ' + new Date().toLocaleTimeString();
-      statusEl.className = 'live';
-    } catch (error) {
-      statusEl.textContent = 'stale (graph not reachable)';
-      statusEl.className = 'stale';
-    }
-  };
   refresh();                 // don't wait POLL_MS for the first fetch
   setInterval(refresh, POLL_MS);
 } else {
@@ -730,16 +773,32 @@ def render_html(payload: Dict[str, Any], live: bool = False, poll_ms: int = 3000
 
 class _GraphHandler(BaseHTTPRequestHandler):
     graph_path: Path = config.ASSET_GRAPH_PATH
+    log_path: Path = config.ASSET_GRAPH_PATH
+    current_path: Path = config.CURRENT_GRAPH_PATH
     source: Dict[str, Any] = {}
 
+    def _resolve(self, kind: Optional[str]) -> Tuple[Path, Dict[str, Any]]:
+        """Map ``?source=log|current`` to a file and its payload metadata."""
+        kind = (kind or "").strip().lower()
+        if kind == "current":
+            path = Path(self.current_path)
+            return path, {"kind": "current", "path": str(path), "label": f"current · {path.name}"}
+        if kind == "log":
+            path = Path(self.log_path)
+            return path, {"kind": "log", "path": str(path), "label": f"log · {path.name}"}
+        path = Path(self.graph_path)
+        return path, dict(self.source or {"kind": "custom", "path": str(path)})
+
     def do_GET(self) -> None:  # noqa: N802 - http.server API
-        if self.path in ("/", "/index.html"):
-            body = render_html(
-                payload_from_path(self.graph_path, self.source), live=True
-            ).encode()
+        parts = urlsplit(self.path)
+        requested = (parse_qs(parts.query).get("source") or [None])[0]
+        path, source = self._resolve(requested)
+
+        if parts.path in ("/", "/index.html"):
+            body = render_html(payload_from_path(path, source), live=True).encode()
             content_type = "text/html; charset=utf-8"
-        elif self.path.startswith("/graph.json"):
-            body = json.dumps(payload_from_path(self.graph_path, self.source)).encode()
+        elif parts.path == "/graph.json":
+            body = json.dumps(payload_from_path(path, source)).encode()
             content_type = "application/json"
         else:
             self.send_error(404)
@@ -764,7 +823,12 @@ def serve(
     handler = type(
         "BoundGraphHandler",
         (_GraphHandler,),
-        {"graph_path": Path(graph_path), "source": dict(source)},
+        {
+            "graph_path": Path(graph_path),
+            "log_path": Path(config.ASSET_GRAPH_PATH),
+            "current_path": Path(config.CURRENT_GRAPH_PATH),
+            "source": dict(source),
+        },
     )
     server = ThreadingHTTPServer(("127.0.0.1", port), handler)
     url = f"http://127.0.0.1:{port}/"

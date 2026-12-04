@@ -237,3 +237,60 @@ def test_cli_source_selects_the_right_file(tmp_path, monkeypatch, capsys):
         assert '"kind": "custom"' in out_custom.read_text()
     finally:
         sys.argv = argv
+
+
+def test_http_handler_switches_source_via_query(tmp_path):
+    from agent.core import config
+    from agent.core.scope import ScopeStore
+
+    log = tmp_path / "asset_graph.json"
+    store = ScopeStore(log)
+    store.graph_for(f"{config.TARGET_VM_IP}:40565").add_port(config.TARGET_VM_IP, 80)
+    store.save()
+
+    current = tmp_path / "current_graph.json"
+    single = AssetGraph(storage_path=current)
+    single.add_port(config.TARGET_VM_IP, 8080)
+    single.save()
+
+    handler = type(
+        "H",
+        (_GraphHandler,),
+        {
+            "graph_path": log,
+            "log_path": log,
+            "current_path": current,
+            "source": {"kind": "log", "path": str(log)},
+        },
+    )
+    server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    port = server.server_address[1]
+    base = f"http://127.0.0.1:{port}"
+    try:
+        with urllib.request.urlopen(f"{base}/graph.json?source=log", timeout=5) as response:
+            log_payload = json.loads(response.read())
+        assert log_payload["source"]["kind"] == "log"
+        assert len(log_payload.get("scopes", [])) == 1
+
+        with urllib.request.urlopen(f"{base}/graph.json?source=current", timeout=5) as response:
+            current_payload = json.loads(response.read())
+        assert current_payload["source"]["kind"] == "current"
+        assert "scopes" not in current_payload  # single graph, no selector
+
+        with urllib.request.urlopen(f"{base}/", timeout=5) as response:
+            page = response.read()
+        assert b'id="source-tabs"' in page
+        assert b"graph.json?source=" in page
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_static_export_hides_the_source_tabs(tmp_path):
+    payload = build_payload(seed(tmp_path))
+    html = render_html(payload, live=False)
+    # markup exists but the JS only reveals tabs when LIVE
+    assert 'id="source-tabs"' in html
+    assert "LIVE && tabButtons.length" in html
