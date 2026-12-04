@@ -354,12 +354,14 @@ def _build_summary_block(
 
     lines.append(str(delta.get("markdown", "")))
 
-    if budget_note:
-        lines.append(f"⚠ BUDGET: {budget_note}")
-    if repeat_note:
-        lines.append(f"⚠ REPEAT: {repeat_note}")
-    if surface_note:
-        lines.append(f"⚠ SURFACE: {surface_note}")
+    notes = {
+        "BUDGET": budget_note,
+        "REPEAT": repeat_note,
+        "SURFACE": surface_note,
+    }
+    for tag in config.ADVISORY_TAGS:
+        if notes.get(tag):
+            lines.append(f"{config.ADVISORY_PREFIX} {tag}: {notes[tag]}")
 
     if include_excerpt and parsed.get("excerpt"):
         excerpt = str(parsed["excerpt"]).strip()
@@ -704,7 +706,8 @@ def create_app(
                     note = _surface_note(graph, target)
                     if note:
                         processed["result"] = _augment_tool_result(
-                            processed.get("result"), f"⚠ SURFACE: {note}"
+                            processed.get("result"),
+                            f"{config.ADVISORY_PREFIX} SURFACE: {note}",
                         )
                 if parsed.get("ok"):
                     graph.record_action(tool_name, target, dict(params_for_hash))
@@ -798,7 +801,7 @@ def create_app(
                         status_code=403,
                         content={
                             "error": message,
-                            "budget_violation": True,
+                            config.REFUSAL_BUDGET: True,
                             "retry_count": retries,
                             "tool": tool_name,
                             "max_shell_timeout": config.MAX_SHELL_TIMEOUT,
@@ -840,7 +843,7 @@ def create_app(
                     status_code=403,
                     content={
                         "error": message,
-                        "roe_violation": True,
+                        config.REFUSAL_ROE: True,
                         "tool": tool_name,
                         "allowed_targets": list(config.ALLOWED_TARGET_CIDRS),
                         "target_vm": config.TARGET_VM_IP,
@@ -866,7 +869,7 @@ def create_app(
                         status_code=200,
                         content={
                             "success": False,
-                            "duplicate_action": True,
+                            config.REFUSAL_DUPLICATE: True,
                             "action_md5": digest,
                             "error": (
                                 f"Duplicate action blocked (md5={digest}): this exact "
@@ -914,7 +917,7 @@ def create_app(
                         "~180s and split long waits into shorter polls; the graph and "
                         "target state persist between calls."
                     ),
-                    "timeout": True,
+                    config.REFUSAL_TIMEOUT: True,
                     "elapsed_s": elapsed,
                     "command": command_text,
                     "frontier_top_k": frontier,
@@ -1112,7 +1115,7 @@ def create_app(
                         ROE_VIOLATION_CODE,
                         message,
                         {
-                            "roe_violation": True,
+                            config.REFUSAL_ROE: True,
                             "tool": tool_name,
                             "allowed_targets": list(config.ALLOWED_TARGET_CIDRS),
                             "target_vm": config.TARGET_VM_IP,
@@ -1150,7 +1153,7 @@ def create_app(
                             )
                         ),
                         {
-                            "duplicate_action": True,
+                            config.REFUSAL_DUPLICATE: True,
                             "action_md5": digest,
                             "frontier_top_k": frontier[:5],
                         },
@@ -1192,7 +1195,7 @@ def create_app(
                     f"kali-server-mcp did not answer within "
                     f"{config.ROE_PROXY_UPSTREAM_TIMEOUT}s; no result captured. Keep "
                     "per-call work under ~180s and split long waits into shorter polls.",
-                    {"timeout": True, "command": str((payload or {}).get("command") or "")[:300]},
+                    {config.REFUSAL_TIMEOUT: True, "command": str((payload or {}).get("command") or "")[:300]},
                 ),
             )
         except httpx.HTTPError as exc:

@@ -102,9 +102,11 @@ def test_lint_allow_marker_exempts_a_line(tmp_path):
     assert errors == 0
 
 
-def test_every_advisory_tag_is_documented_in_the_state_skill():
-    """A new `⚠ TAG` in the proxy must appear in graphhound-state, or the agent is blind."""
+def test_every_advisory_and_refusal_tag_is_documented_in_the_state_skill():
+    """config.py owns the vocabulary; the state skill must document every entry."""
     import re
+
+    from agent.core import config
 
     root = Path(__file__).resolve().parents[1]
     proxy = (root / "agent/core/roe_proxy.py").read_text(encoding="utf-8")
@@ -112,10 +114,27 @@ def test_every_advisory_tag_is_documented_in_the_state_skill():
         root / ".hermes/skills/security/graphhound-state/SKILL.md"
     ).read_text(encoding="utf-8")
 
-    tags = set(re.findall(r"⚠ ([A-Z]+):", proxy))
-    assert tags, "no advisory tags found in the proxy"
-    missing = sorted(tag for tag in tags if tag not in skill)
-    assert not missing, f"undocumented advisory tag(s): {missing}"
+    # 1. no emitter may bypass the constants
+    assert 'f"⚠ ' not in proxy, "advisory emitted as a literal instead of config.ADVISORY_TAGS"
+    assert "config.ADVISORY_TAGS" in proxy
 
+    # 2. every tag in the vocabulary reaches the skill and the docs
+    for tag in config.ADVISORY_TAGS:
+        assert tag in skill, f"advisory {tag!r} missing from graphhound-state"
+        assert tag in (root / "README.md").read_text(encoding="utf-8")
+    for tag in config.REFUSAL_TAGS:
+        assert tag in skill, f"refusal {tag!r} missing from graphhound-state"
+
+    # 3. the core delta tokens stay documented too
     for token in ("[RoE-PROXY]", "Graph Δ", "Frontier Top-K"):
         assert token in skill, f"{token!r} missing from graphhound-state"
+
+    # 4. the proxy's JSON-RPC codes are still documented by name
+    from agent.core import roe_proxy
+
+    for code in (
+        roe_proxy.ROE_VIOLATION_CODE,
+        roe_proxy.DUPLICATE_ACTION_CODE,
+        roe_proxy.UPSTREAM_ERROR_CODE,
+    ):
+        assert f"-{abs(code)}" in skill, f"JSON-RPC code {code} missing from graphhound-state"

@@ -183,16 +183,21 @@ commit or the agent meets an unknown signal mid-run.
 | `504 timeout` / `timeout` event | upstream timeout | result unknown, upstream may still be running |
 | JSON-RPC `-32001` / `-32002` / `-32003` | MCP path | scope / duplicate / transport failure |
 
+The vocabulary is a single source of truth in `agent/core/config.py`:
+`ADVISORY_TAGS` (`BUDGET`, `REPEAT`, `SURFACE`) and `REFUSAL_TAGS` (`roe_violation`,
+`duplicate_action`, `budget_violation`, `timeout`). Emitters read those constants — no
+signal is written as a string literal — and `tests/test_skill_lint.py` fails if any entry is
+missing from the state skill (or from this table).
+
 **Change checklist** (same commit, in this order):
 
-1. add or rename the line where it is produced (`agent/core/roe_proxy.py`, `budget.py`,
-   `safety.py`);
+1. add the tag to `ADVISORY_TAGS` / `REFUSAL_TAGS` in `config.py`, then emit it where it
+   belongs (`roe_proxy.py`, `budget.py`, `safety.py`);
 2. update the table in `.hermes/skills/security/graphhound-state/SKILL.md` and bump its
    `version:` when the meaning changes;
-3. run `python script/skill_lint.py` (and `pytest` — `tests/test_skill_lint.py` asserts every
-   `⚠ <TAG>` emitted by the proxy is documented in the skill);
+3. run `python script/skill_lint.py` and `pytest` — the drift test enforces steps 1–2;
 4. if a new event kind is added, teach `script/run_report.py` to count it and note it in
-   `data/run_events.jsonl` docs above.
+   the `data/run_events.jsonl` row above.
 
 ## Restore & Bring-Up Procedure (every evaluation run)
 

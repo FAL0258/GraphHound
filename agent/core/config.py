@@ -194,6 +194,23 @@ SCOPING_ENABLED: Final[bool] = os.environ.get(
 #: instance / host force one shape for every target.
 SCOPE_MODE: Final[str] = os.environ.get("GRAPHOUND_SCOPE_MODE", "auto").strip().lower()
 
+#: Advisory vocabulary. The proxy, the state skill and the tests all read these,
+#: so a new signal cannot be emitted without being documented.
+ADVISORY_PREFIX: Final[str] = "⚠"
+ADVISORY_TAGS: Final[tuple[str, ...]] = ("BUDGET", "REPEAT", "SURFACE")
+
+#: Refusal markers carried in tool results / JSON-RPC error data.
+REFUSAL_ROE: Final[str] = "roe_violation"
+REFUSAL_DUPLICATE: Final[str] = "duplicate_action"
+REFUSAL_BUDGET: Final[str] = "budget_violation"
+REFUSAL_TIMEOUT: Final[str] = "timeout"
+REFUSAL_TAGS: Final[tuple[str, ...]] = (
+    REFUSAL_ROE,
+    REFUSAL_DUPLICATE,
+    REFUSAL_BUDGET,
+    REFUSAL_TIMEOUT,
+)
+
 #: When true, budget violations are refused pre-flight instead of burning a call.
 BUDGET_ENFORCE: Final[bool] = os.environ.get(
     "GRAPHOUND_ENFORCE_BUDGET", "1"

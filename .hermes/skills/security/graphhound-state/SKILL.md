@@ -59,7 +59,10 @@ to the capability modules.
 | `⚠ BUDGET: …` | the command's own runtime budget is near/over the proxy ceiling | chunk it or shorten probes |
 | `⚠ REPEAT: …` | the identical command already ran | vary arguments; a re-run cannot produce new state |
 | `⚠ SURFACE: …` | the host already exposes ports; the one you targeted is not among them | re-check the advertised port instead of polling a stale one |
-| refusal without a delta | RoE scope / duplicate / budget / timeout | read the remediation text, adjust, do not retry verbatim |
+| `roe_violation` / `budget_violation` | refused pre-flight (scope or runtime budget) | read the remediation text and adjust; never retry verbatim |
+| `duplicate_action` | refused by the dedupe gate | the error body carries the frontier — use it |
+| `timeout` | the call crossed the proxy ceiling | the result is unknown and upstream may still be running; inspect state before retrying |
+| JSON-RPC `-32001` / `-32002` / `-32003` | MCP-path refusal (scope / duplicate / transport) | same remediation as the REST markers; the error data carries the details |
 
 ## State queries (use these, not raw JSON)
 
