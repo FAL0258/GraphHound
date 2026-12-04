@@ -150,7 +150,9 @@ HTML_TEMPLATE = """<!doctype html>
               color:#22d3ee; text-transform:uppercase; }
   .pill { border:1px solid #1f2937; border-radius:999px; padding:2px 10px; color:#9ca3af; }
   .pill b { color:#e5e7eb; font-weight:600; }
-  #status { color:#34d399; }
+  #status { color:#9ca3af; }
+  #status.static { color:#9ca3af; }
+  #status.live { color:#34d399; }
   #status.stale { color:#fbbf24; }
   #search { margin-left:auto; background:#111827; border:1px solid #1f2937;
             color:#e5e7eb; border-radius:6px; padding:5px 9px; width:220px; }
@@ -201,7 +203,7 @@ HTML_TEMPLATE = """<!doctype html>
   <h1>GraphHound TRACE</h1>
   <span class="pill">nodes <b id="n-count">0</b></span>
   <span class="pill">edges <b id="e-count">0</b></span>
-  <span class="pill" id="status">loading</span>
+  <span class="pill" id="status"></span>
   <input id="search" placeholder="filter nodes…"/>
 </header>
 <div id="cy"></div>
@@ -464,21 +466,32 @@ document.getElementById('search').addEventListener('input', (event) => {
 
 render(EMBEDDED);
 
+const statusEl = document.getElementById('status');
+const stamp = (iso) => {
+  const when = new Date(iso);
+  return Number.isNaN(when.getTime()) ? String(iso || 'unknown') : when.toLocaleString();
+};
+
 if (LIVE) {
-  const statusEl = document.getElementById('status');
+  statusEl.textContent = 'fetching…';
+  statusEl.className = '';
   const refresh = async () => {
     try {
       const response = await fetch('graph.json', { cache: 'no-store' });
       const payload = await response.json();
       render(payload);
       statusEl.textContent = 'live · ' + new Date().toLocaleTimeString();
-      statusEl.className = '';
+      statusEl.className = 'live';
     } catch (error) {
-      statusEl.textContent = 'stale (proxy/graph not reachable)';
+      statusEl.textContent = 'stale (graph not reachable)';
       statusEl.className = 'stale';
     }
   };
+  refresh();                 // don't wait POLL_MS for the first fetch
   setInterval(refresh, POLL_MS);
+} else {
+  statusEl.textContent = 'static · ' + stamp(EMBEDDED.generated_at);
+  statusEl.className = 'static';
 }
 </script>
 </body>

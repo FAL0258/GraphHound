@@ -134,3 +134,21 @@ def test_relations_are_grouped_collapsible_and_history_navigable(tmp_path):
     assert "event.altKey" in app
     # selection survives a live refresh
     assert "const keep = selectedId" in app
+
+
+def test_status_pill_reflects_mode(tmp_path):
+    payload = build_payload(seed(tmp_path))
+
+    static_html = render_html(payload, live=False)
+    assert 'id="status"' in static_html
+    assert "loading" not in static_html.split('id="status"')[1][:40]  # no stale placeholder
+    assert "'static · '" in static_html or "static · " in static_html
+    assert "fetching…" in static_html  # live branch exists but is inert
+    assert "EMBEDDED.generated_at" in static_html
+
+    live_html = render_html(payload, live=True, poll_ms=2000)
+    assert "fetching…" in live_html
+    assert "live · " in live_html
+    assert "stale (graph not reachable)" in live_html
+    assert "refresh();" in live_html  # first fetch is immediate
+    assert "POLL_MS = 2000" in live_html
