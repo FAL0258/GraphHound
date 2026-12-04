@@ -96,3 +96,20 @@ def test_http_handler_serves_page_and_json(tmp_path):
     finally:
         server.shutdown()
         server.server_close()
+
+
+def test_relations_panel_and_navigation_are_present(tmp_path):
+    html = render_html(build_payload(seed(tmp_path)), live=False)
+    # bottom-right card
+    assert 'id="relations"' in html
+    assert "rel-list" in html
+    # navigation wiring
+    assert "function showRelations" in html
+    assert "function focusNode" in html
+    assert "data" in html and "target" in html  # rows carry dataset.target
+    assert "cy.animate" in html
+    # selection drives the panel and survives a live re-render
+    assert "cy.on('select', 'node'" in html
+    assert "const keep = selectedId" in html
+    # direction markers for incoming/outgoing edges
+    assert "→" in html and "←" in html

@@ -164,6 +164,22 @@ HTML_TEMPLATE = """<!doctype html>
   #legend div { display:flex; align-items:center; gap:8px; margin:3px 0; color:#9ca3af; }
   .dot { width:9px; height:9px; border-radius:50%; display:inline-block; }
   .hint { color:#4b5563; }
+  #relations { position:absolute; right:276px; bottom:12px; width:330px; max-height:44%;
+               background:rgba(13,17,23,.96); border:1px solid #1f2937; border-radius:8px;
+               display:flex; flex-direction:column; overflow:hidden;
+               box-shadow:0 8px 24px rgba(0,0,0,.45); }
+  #relations header { padding:6px 10px; border-bottom:1px solid #1f2937; color:#6b7280;
+                      font-size:10px; letter-spacing:.1em; text-transform:uppercase;
+                      display:flex; justify-content:space-between; }
+  #rel-list { overflow:auto; padding:3px 0; }
+  .rel { display:flex; gap:7px; align-items:baseline; padding:4px 10px; cursor:pointer;
+         color:#cbd5e1; border-left:2px solid transparent; }
+  .rel:hover { background:#111827; border-left-color:#22d3ee; }
+  .rel .dir { color:#22d3ee; width:12px; flex:none; }
+  .rel .kind { color:#6b7280; min-width:84px; flex:none; font-size:11px; }
+  .rel .target { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .rel.empty { color:#4b5563; cursor:default; border-left-color:transparent; }
+  .rel.empty:hover { background:transparent; }
 </style>
 </head>
 <body>
@@ -183,6 +199,10 @@ HTML_TEMPLATE = """<!doctype html>
   <h2>controls</h2>
   <pre class="hint">scroll = zoom · drag = pan · drag node = move · click = details · double-click = fit</pre>
 </aside>
+<div id="relations">
+  <header><span>relationships</span><span id="rel-count"></span></header>
+  <div id="rel-list"><div class="rel empty">click a node</div></div>
+</div>
 <script>__CYTOSCAPE__</script>
 <script>
 const LIVE = __LIVE__;
@@ -209,6 +229,12 @@ const cy = cytoscape({
     { selector: 'node:selected', style: {
         'border-width': 3, 'background-opacity': 0.35, 'color': '#ffffff'
     }},
+    { selector: 'node.hovered', style: {
+        'border-width': 3, 'background-opacity': 0.42
+    }},
+    { selector: 'edge.hovered', style: {
+        'line-color': '#22d3ee', 'target-arrow-color': '#22d3ee', 'width': 2
+    }},
     { selector: 'edge', style: {
         'width': 1, 'line-color': '#374151', 'target-arrow-color': '#374151',
         'target-arrow-shape': 'triangle', 'curve-style': 'bezier',
@@ -229,18 +255,88 @@ for (const [name, color] of Object.entries(EMBEDDED.legend || {})) {
   legendEl.appendChild(row);
 }
 
+const relList = document.getElementById('rel-list');
+const relCount = document.getElementById('rel-count');
+const detailsEl = document.getElementById('details');
+let selectedId = null;
+
+function showDetails(node) {
+  if (!node) { detailsEl.textContent = 'click a node'; return; }
+  const d = node.data();
+  detailsEl.textContent = JSON.stringify(
+    { id: d.id, type: d.type, status: d.status, ...d.details }, null, 2);
+}
+
+function relationRow(direction, relation, other) {
+  const row = document.createElement('div');
+  row.className = 'rel';
+  row.dataset.target = other.id();
+  const dir = document.createElement('span'); dir.className = 'dir'; dir.textContent = direction;
+  const kind = document.createElement('span'); kind.className = 'kind'; kind.textContent = relation;
+  const target = document.createElement('span'); target.className = 'target';
+  target.textContent = String(other.data('label') || other.id());
+  row.append(dir, kind, target);
+  row.addEventListener('click', () => focusNode(other.id()));
+  row.addEventListener('mouseenter', () => { other.addClass('hovered'); });
+  row.addEventListener('mouseleave', () => { other.removeClass('hovered'); });
+  return row;
+}
+
+function showRelations(node) {
+  relList.textContent = '';
+  if (!node) {
+    relList.innerHTML = '<div class="rel empty">click a node</div>';
+    relCount.textContent = '';
+    return;
+  }
+  let count = 0;
+  node.connectedEdges().forEach((edge) => {
+    const outgoing = edge.source().id() === node.id();
+    const other = outgoing ? edge.target() : edge.source();
+    if (other.id() === node.id()) return;
+    relList.appendChild(relationRow(
+      outgoing ? '→' : '←',
+      String(edge.data('relation') || edge.data('label') || 'related'),
+      other));
+    count += 1;
+  });
+  if (!count) relList.innerHTML = '<div class="rel empty">no relationships</div>';
+  relCount.textContent = count ? `(${count})` : '';
+}
+
+function focusNode(id) {
+  const node = cy.$id(id);
+  if (!node || node.empty()) return;
+  cy.elements().unselect();
+  node.select();
+  cy.animate({ center: { eles: node }, zoom: Math.max(cy.zoom(), 0.85) }, { duration: 250 });
+}
+
 function render(payload) {
+  const keep = selectedId;
   cy.elements().remove();
   cy.add(payload.elements);
   cy.layout({ name: 'breadthfirst', directed: true, spacingFactor: 1.35, padding: 30 }).run();
   document.getElementById('n-count').textContent = payload.counts.nodes;
   document.getElementById('e-count').textContent = payload.counts.edges;
+  const restored = keep ? cy.$id(keep) : null;
+  if (restored && restored.length) {
+    restored.select();
+    showDetails(restored);
+    showRelations(restored);
+  } else {
+    showDetails(null);
+    showRelations(null);
+  }
 }
 
-cy.on('tap', 'node', (event) => {
-  const d = event.target.data();
-  document.getElementById('details').textContent =
-    JSON.stringify({ id: d.id, type: d.type, status: d.status, ...d.details }, null, 2);
+cy.on('select', 'node', (event) => {
+  selectedId = event.target.id();
+  showDetails(event.target);
+  showRelations(event.target);
+});
+cy.on('unselect', 'node', () => {
+  if (cy.$('node:selected').length === 0) selectedId = null;
 });
 cy.on('dbltap', () => cy.fit(undefined, 40));
 
