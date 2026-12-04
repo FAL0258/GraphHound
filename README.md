@@ -165,6 +165,41 @@ ids in a `SKILL.md`, warns on recipe/tool detail, and requires the lifecycle sec
 (When to Use, Prerequisites, Lifecycle, State, Budgets, Failure/Escalation,
 Anti-patterns, Verification). Reference files are exempt from the structural checks.
 
+### Post-run triage (was it the proxy?)
+
+A failed challenge produces three claims worth separating: "budget expired", "parser and
+filters defeated the exfil", "the instance was terminated". Only the first two can be ours,
+and the ledger already records the evidence:
+
+```bash
+python script/trace_challenge.py --port 40565          # one instance
+python script/trace_challenge.py --since 14:20 --until 14:45 --json
+python script/run_report.py                            # whole-run context
+```
+
+Verdicts it prints:
+
+| Verdict | Meaning |
+|---|---|
+| `PROXY-BLOCKED` | a call was refused (`roe_violation`, `budget_violation`, `duplicate_action`) — the reason text is in the ledger |
+| `PROXY-TIMEOUT-RISK` | a call ran ≥240 s against the 270 s ceiling; results beyond it are lost |
+| `PROXY-COST` | seconds spent in calls that returned nothing — time the level budget paid for |
+| `PROXY-SURFACE` / `PROXY-REPEAT` / `PROXY-BUDGET-ADVICE` | advisory lines the agent should have acted on |
+| `PROXY-NEUTRAL` | nothing refused or lost in that window: the failure is agent-side, payload-side, or platform-side |
+| `NO-DATA` | the port/time window never appears — the agent may have worked a different instance |
+
+Read it alongside the proxy console (`RoE blocked …`, `budget blocked …`, `timed out after …`)
+and the agent transcript. Three failure shapes and their usual owner:
+
+| Symptom | Usual cause |
+|---|---|
+| "budget expired mid-work" with no `timeout`/`budget` events | the **level** budget (agent/platform), not the proxy window |
+| "output parser / filters defeated exfil" with `parser=fallback` and a clean `ok` | challenge-side filtering, or the agent parsing our appended `[RoE-PROXY]` block as if it were data |
+| "instance auto-terminated" | platform expiry — but repeated 270 s timeouts can consume the budget that led there; check `PROXY-COST` |
+
+If the second case is ours, the fix is to stop appending the summary to stdout and rely on
+the structured `graph_delta` field instead (reported as an option, not yet implemented).
+
 ### Advisory vocabulary (keep the skill in sync)
 
 Every tool result can carry a small, fixed vocabulary. The agent's `graphhound-state` skill
