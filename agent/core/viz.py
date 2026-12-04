@@ -163,7 +163,16 @@ HTML_TEMPLATE = """<!doctype html>
   #side h2 { font-size:11px; letter-spacing:.1em; text-transform:uppercase;
              color:#6b7280; margin:0 0 6px; }
   #side pre { white-space:pre-wrap; word-break:break-word; color:#cbd5e1; margin:0 0 14px; }
-  #legend div { display:flex; align-items:center; gap:8px; margin:3px 0; color:#9ca3af; }
+  #legend div.legend-row { display:flex; align-items:center; gap:8px; margin:3px 0;
+                           color:#9ca3af; cursor:pointer; padding:2px 4px; border-radius:4px; }
+  #legend div.legend-row:hover { background:#111827; }
+  #legend div.legend-row.off { opacity:.42; }
+  #legend div.legend-row.off .name { text-decoration:line-through; }
+  #legend .legend-count { margin-left:auto; color:#4b5563; }
+  .legend-actions { display:flex; gap:4px; margin:0 0 6px; }
+  .legend-actions button { background:#111827; border:1px solid #1f2937; color:#9ca3af;
+                           border-radius:4px; font-size:10px; padding:2px 6px; cursor:pointer; }
+  .legend-actions button:hover { color:#22d3ee; border-color:#22d3ee; }
   .dot { width:9px; height:9px; border-radius:50%; display:inline-block; }
   .hint { color:#4b5563; }
   #relations { position:absolute; right:276px; bottom:12px; width:330px; max-height:44%;
@@ -210,7 +219,11 @@ HTML_TEMPLATE = """<!doctype html>
 <aside id="side">
   <h2>selection</h2>
   <pre id="details" class="hint">click a node</pre>
-  <h2>legend</h2>
+  <h2>legend · filters</h2>
+  <div class="legend-actions">
+    <button id="types-all" title="show every node type">all</button>
+    <button id="types-surface" title="hide audit/execution nodes">surface only</button>
+  </div>
   <div id="legend"></div>
   <h2>controls</h2>
   <pre class="hint">scroll = zoom · drag = pan · drag node = move · click = details · double-click = fit</pre>
@@ -271,10 +284,83 @@ const cy = cytoscape({
 });
 
 const legendEl = document.getElementById('legend');
-for (const [name, color] of Object.entries(EMBEDDED.legend || {})) {
-  const row = document.createElement('div');
-  row.innerHTML = `<span class="dot" style="background:${color}"></span>${name}`;
-  legendEl.appendChild(row);
+const legendRows = new Map();
+const STORAGE_KEY = 'graphhound.hiddenTypes';
+const DEFAULT_HIDDEN = ['Execution'];   // audit trail, not attack surface
+let hiddenTypes = new Set(DEFAULT_HIDDEN);
+try {
+  const saved = JSON.parse(localStorage.getItem(STORAGE_KEY));
+  if (Array.isArray(saved)) hiddenTypes = new Set(saved);
+} catch (error) { /* file:// or privacy mode: keep defaults */ }
+let searchTerm = '';
+
+function persistHidden() {
+  try { localStorage.setItem(STORAGE_KEY, JSON.stringify([...hiddenTypes])); }
+  catch (error) { /* ignore */ }
+}
+
+function syncLegend() {
+  legendRows.forEach((row, type) => {
+    row.classList.toggle('off', hiddenTypes.has(type));
+  });
+}
+
+function buildLegend(counts, legend) {
+  legendEl.textContent = '';
+  legendRows.clear();
+  for (const [type, color] of Object.entries(legend || EMBEDDED.legend || {})) {
+    const row = document.createElement('div');
+    row.className = 'legend-row';
+    row.dataset.type = type;
+    const dot = document.createElement('span');
+    dot.className = 'dot';
+    dot.style.background = color;
+    const name = document.createElement('span');
+    name.className = 'name';
+    name.textContent = type;
+    const count = document.createElement('span');
+    count.className = 'legend-count';
+    count.textContent = counts[type] || 0;
+    row.append(dot, name, count);
+    row.addEventListener('click', () => toggleType(type));
+    legendEl.appendChild(row);
+    legendRows.set(type, row);
+  }
+  syncLegend();
+}
+
+const LAYOUT = { name: 'breadthfirst', directed: true, spacingFactor: 1.35, padding: 30 };
+
+function applyFilters() {
+  const term = searchTerm.trim().toLowerCase();
+  cy.nodes().forEach((node) => {
+    const matches = !term
+      || node.id().toLowerCase().includes(term)
+      || String(node.data('label')).toLowerCase().includes(term);
+    const visible = !hiddenTypes.has(node.data('type')) && matches;
+    node.style('display', visible ? 'element' : 'none');
+  });
+  cy.edges().forEach((edge) => {
+    const visible = edge.source().visible() && edge.target().visible();
+    edge.style('display', visible ? 'element' : 'none');
+  });
+  const total = cy.nodes().length;
+  const shown = cy.nodes(':visible').length;
+  document.getElementById('n-count').textContent =
+    shown === total ? String(total) : `${shown}/${total}`;
+}
+
+function relayout() {
+  cy.elements(':visible').layout(LAYOUT).run();
+}
+
+function toggleType(type) {
+  if (hiddenTypes.has(type)) hiddenTypes.delete(type);
+  else hiddenTypes.add(type);
+  persistHidden();
+  syncLegend();
+  applyFilters();
+  relayout();
 }
 
 const relList = document.getElementById('rel-list');
@@ -393,6 +479,13 @@ function showRelations(node) {
 function focusNode(id, record) {
   const node = cy.$id(id);
   if (!node || node.empty()) return;
+  if (hiddenTypes.has(node.data('type'))) {   // never navigate into a hidden node
+    hiddenTypes.delete(node.data('type'));
+    persistHidden();
+    syncLegend();
+    applyFilters();
+    relayout();
+  }
   if (record && selectedId && selectedId !== id) pushHistory(selectedId);
   cy.elements().unselect();
   node.select();
@@ -428,8 +521,13 @@ function render(payload) {
   const keep = selectedId;
   cy.elements().remove();
   cy.add(payload.elements);
-  cy.layout({ name: 'breadthfirst', directed: true, spacingFactor: 1.35, padding: 30 }).run();
-  document.getElementById('n-count').textContent = payload.counts.nodes;
+  const counts = {};
+  payload.elements.nodes.forEach((node) => {
+    counts[node.data.type] = (counts[node.data.type] || 0) + 1;
+  });
+  buildLegend(counts, payload.legend);
+  applyFilters();
+  relayout();
   document.getElementById('e-count').textContent = payload.counts.edges;
   const restored = keep ? cy.$id(keep) : null;
   if (restored && restored.length) {
@@ -456,12 +554,24 @@ cy.on('unselect', 'node', () => {
 cy.on('dbltap', () => cy.fit(undefined, 40));
 
 document.getElementById('search').addEventListener('input', (event) => {
-  const needle = event.target.value.toLowerCase();
-  cy.nodes().forEach((node) => {
-    const hit = !needle || node.id().toLowerCase().includes(needle)
-      || String(node.data('label')).toLowerCase().includes(needle);
-    node.style('display', hit ? 'element' : 'none');
-  });
+  searchTerm = event.target.value;
+  applyFilters();
+});
+
+document.getElementById('types-all').addEventListener('click', () => {
+  hiddenTypes.clear();
+  persistHidden();
+  syncLegend();
+  applyFilters();
+  relayout();
+});
+
+document.getElementById('types-surface').addEventListener('click', () => {
+  hiddenTypes = new Set(DEFAULT_HIDDEN);
+  persistHidden();
+  syncLegend();
+  applyFilters();
+  relayout();
 });
 
 render(EMBEDDED);

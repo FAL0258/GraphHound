@@ -171,10 +171,14 @@ Layout is directed `breadthfirst`, so the chain reads top-down:
 | click node | details panel: type, status, status code, product/version, CVE/CWE, evidence |
 | double-click | fit the whole graph |
 | filter box | hide nodes whose id/label does not match |
+| legend rows (click) | toggle a whole node type; **`Execution` is hidden by default** (audit trail, not attack surface), choice persists in `localStorage` |
+| `all` / `surface only` | show every type / restore the execution-free surface view |
 | relationships card (bottom right) | edges grouped per relation, largest group first; groups above 8 rows collapse, above 60 rows load on demand; a row click selects and centres the neighbour, hover highlights it |
 | `⇕` / `←` / Alt+← / Backspace | fold all groups / walk back through visited nodes (50-entry history) |
 
-Selection survives live refreshes, and collapsed groups are remembered per relation.
+Selection survives live refreshes, collapsed groups are remembered per relation, and the
+node counter reads `visible/total` whenever a type is filtered out. Navigating to a
+hidden neighbour (via the relationships card or back-history) unhides its type first.
 The status pill reports the mode: `static · <timestamp>` for an export,
 `fetching…` → `live · <time>` while serving, `stale (graph not reachable)` if the graph
 disappears.

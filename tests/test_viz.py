@@ -152,3 +152,21 @@ def test_status_pill_reflects_mode(tmp_path):
     assert "stale (graph not reachable)" in live_html
     assert "refresh();" in live_html  # first fetch is immediate
     assert "POLL_MS = 2000" in live_html
+
+
+def test_type_filters_default_to_hiding_executions(tmp_path):
+    html = render_html(build_payload(seed(tmp_path)), live=False)
+
+    # legend is interactive and Execution starts hidden (audit trail, not surface)
+    assert 'id="types-all"' in html and 'id="types-surface"' in html
+    assert "DEFAULT_HIDDEN = ['Execution']" in html
+    assert "localStorage" in html and "graphhound.hiddenTypes" in html
+    assert "function toggleType" in html
+    assert "function applyFilters" in html and "function relayout" in html
+    # edges follow node visibility; counters show visible/total
+    assert "edge.source().visible() && edge.target().visible()" in html
+    assert "`${shown}/${total}`" in html
+    # navigating to a hidden node unhides its type first
+    assert "never navigate into a hidden node" in html
+    # search and type filters share one code path
+    assert "searchTerm = event.target.value" in html and "applyFilters();" in html
