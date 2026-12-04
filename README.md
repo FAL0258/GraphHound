@@ -136,6 +136,11 @@ endpoints purple, findings red/amber by severity, executions grey; unexplored no
 dashed and dimmed; edges are labelled with their relation. Node details (status code,
 product/version, CVE/CWE, evidence) appear on click.
 
+The bottom-right **relationships** card groups edges by relation (largest group first,
+collapsible, >60 rows load on demand), highlights the neighbour on hover, and navigates
+on click; `←` (or Alt+← / Backspace) walks back through visited nodes. Selection
+survives live refreshes.
+
 ### 8. Run telemetry (Stage 3 evidence)
 
 ```bash

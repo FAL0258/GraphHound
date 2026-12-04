@@ -113,3 +113,24 @@ def test_relations_panel_and_navigation_are_present(tmp_path):
     assert "const keep = selectedId" in html
     # direction markers for incoming/outgoing edges
     assert "→" in html and "←" in html
+
+
+def test_relations_are_grouped_collapsible_and_history_navigable(tmp_path):
+    html = render_html(build_payload(seed(tmp_path)), live=True)
+    html = html.replace("__GRAPH__", "")
+    app = html.split("<script>")[-1]
+
+    # grouped, collapsible rendering
+    assert "relationGroup" in app
+    assert "details.dataset.relation" in app
+    assert "summary" in app
+    assert "GROUP_ROW_LIMIT" in app and "more — click to load" in app
+    # big groups start collapsed, user toggles are remembered
+    assert "rows.length <= 8" in app
+    assert "collapsedGroups" in app
+    # history navigation
+    assert "historyStack" in app
+    assert "rel-back" in app and "rel-fold" in app
+    assert "event.altKey" in app
+    # selection survives a live refresh
+    assert "const keep = selectedId" in app

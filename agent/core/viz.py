@@ -180,6 +180,20 @@ HTML_TEMPLATE = """<!doctype html>
   .rel .target { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
   .rel.empty { color:#4b5563; cursor:default; border-left-color:transparent; }
   .rel.empty:hover { background:transparent; }
+  #relations details { border-top:1px solid #111827; }
+  #relations summary { list-style:none; display:flex; gap:7px; align-items:baseline;
+                       padding:4px 10px; cursor:pointer; color:#9ca3af; }
+  #relations summary::-webkit-details-marker { display:none; }
+  #relations summary .caret { width:10px; color:#4b5563; flex:none; }
+  #relations details[open] summary .caret { color:#22d3ee; }
+  #relations summary .total { margin-left:auto; color:#4b5563; }
+  #relations summary:hover { background:#111827; }
+  .rel-actions { display:flex; gap:4px; }
+  .rel-actions button { background:#111827; border:1px solid #1f2937; color:#9ca3af;
+                        border-radius:4px; min-width:20px; height:18px; cursor:pointer;
+                        font-size:11px; line-height:1; padding:0 4px; }
+  .rel-actions button:hover { color:#22d3ee; border-color:#22d3ee; }
+  .rel-actions button:disabled { opacity:.35; cursor:default; }
 </style>
 </head>
 <body>
@@ -200,7 +214,13 @@ HTML_TEMPLATE = """<!doctype html>
   <pre class="hint">scroll = zoom · drag = pan · drag node = move · click = details · double-click = fit</pre>
 </aside>
 <div id="relations">
-  <header><span>relationships</span><span id="rel-count"></span></header>
+  <header>
+    <span>relationships <span id="rel-count"></span></span>
+    <span class="rel-actions">
+      <button id="rel-fold" title="collapse / expand all groups">⇕</button>
+      <button id="rel-back" title="back to previous node (Alt+←)" disabled>←</button>
+    </span>
+  </header>
   <div id="rel-list"><div class="rel empty">click a node</div></div>
 </div>
 <script>__CYTOSCAPE__</script>
@@ -257,8 +277,23 @@ for (const [name, color] of Object.entries(EMBEDDED.legend || {})) {
 
 const relList = document.getElementById('rel-list');
 const relCount = document.getElementById('rel-count');
+const backBtn = document.getElementById('rel-back');
+const foldBtn = document.getElementById('rel-fold');
 const detailsEl = document.getElementById('details');
 let selectedId = null;
+const collapsedGroups = new Set();
+const historyStack = [];
+
+function updateBack() {
+  backBtn.disabled = historyStack.length === 0;
+}
+
+function pushHistory(id) {
+  if (!id || historyStack[historyStack.length - 1] === id) return;
+  historyStack.push(id);
+  if (historyStack.length > 50) historyStack.shift();
+  updateBack();
+}
 
 function showDetails(node) {
   if (!node) { detailsEl.textContent = 'click a node'; return; }
@@ -267,19 +302,60 @@ function showDetails(node) {
     { id: d.id, type: d.type, status: d.status, ...d.details }, null, 2);
 }
 
-function relationRow(direction, relation, other) {
+function relationRow(direction, other) {
   const row = document.createElement('div');
   row.className = 'rel';
   row.dataset.target = other.id();
   const dir = document.createElement('span'); dir.className = 'dir'; dir.textContent = direction;
-  const kind = document.createElement('span'); kind.className = 'kind'; kind.textContent = relation;
   const target = document.createElement('span'); target.className = 'target';
   target.textContent = String(other.data('label') || other.id());
-  row.append(dir, kind, target);
-  row.addEventListener('click', () => focusNode(other.id()));
+  target.title = other.id();
+  row.append(dir, target);
+  row.addEventListener('click', () => focusNode(other.id(), true));
   row.addEventListener('mouseenter', () => { other.addClass('hovered'); });
   row.addEventListener('mouseleave', () => { other.removeClass('hovered'); });
   return row;
+}
+
+const GROUP_ROW_LIMIT = 60;
+
+function fillGroupRows(details, rows, expanded) {
+  [...details.querySelectorAll('.rel, .rel-more')].forEach((element) => element.remove());
+  const visible = expanded ? rows : rows.slice(0, GROUP_ROW_LIMIT);
+  visible.forEach((entry) => details.appendChild(
+    relationRow(entry.outgoing ? '→' : '←', entry.other)));
+  if (!expanded && rows.length > GROUP_ROW_LIMIT) {
+    const more = document.createElement('div');
+    more.className = 'rel rel-more empty';
+    more.textContent = `… ${rows.length - GROUP_ROW_LIMIT} more — click to load`;
+    more.addEventListener('click', () => fillGroupRows(details, rows, true));
+    details.appendChild(more);
+  }
+}
+
+function relationGroup(relation, rows) {
+  const details = document.createElement('details');
+  details.dataset.relation = relation;
+  const remember = collapsedGroups.has(relation);
+  details.open = !remember && rows.length <= 8;  // big groups start collapsed
+  details.addEventListener('toggle', () => {
+    if (details.open) collapsedGroups.delete(relation);
+    else collapsedGroups.add(relation);
+  });
+
+  const summary = document.createElement('summary');
+  const caret = document.createElement('span'); caret.className = 'caret'; caret.textContent = '▾';
+  const name = document.createElement('span'); name.textContent = relation;
+  const total = document.createElement('span'); total.className = 'total'; total.textContent = rows.length;
+  summary.append(caret, name, total);
+  details.appendChild(summary);
+
+  rows.sort((a, b) => (a.outgoing === b.outgoing ? 0 : a.outgoing ? -1 : 1));
+  fillGroupRows(details, rows, details.open);
+  details.addEventListener('toggle', () => {
+    if (details.open && !details.querySelector('.rel')) fillGroupRows(details, rows, false);
+  });
+  return details;
 }
 
 function showRelations(node) {
@@ -289,28 +365,62 @@ function showRelations(node) {
     relCount.textContent = '';
     return;
   }
-  let count = 0;
+
+  const groups = new Map();
   node.connectedEdges().forEach((edge) => {
     const outgoing = edge.source().id() === node.id();
     const other = outgoing ? edge.target() : edge.source();
     if (other.id() === node.id()) return;
-    relList.appendChild(relationRow(
-      outgoing ? '→' : '←',
-      String(edge.data('relation') || edge.data('label') || 'related'),
-      other));
-    count += 1;
+    const relation = String(edge.data('relation') || edge.data('label') || 'related');
+    if (!groups.has(relation)) groups.set(relation, []);
+    groups.get(relation).push({ outgoing, other });
   });
-  if (!count) relList.innerHTML = '<div class="rel empty">no relationships</div>';
-  relCount.textContent = count ? `(${count})` : '';
+
+  const total = [...groups.values()].reduce((sum, rows) => sum + rows.length, 0);
+  relCount.textContent = total ? `(${total})` : '';
+  if (!total) {
+    relList.innerHTML = '<div class="rel empty">no relationships</div>';
+    return;
+  }
+
+  [...groups.entries()]
+    .sort((a, b) => b[1].length - a[1].length || a[0].localeCompare(b[0]))
+    .forEach(([relation, rows]) => relList.appendChild(relationGroup(relation, rows)));
 }
 
-function focusNode(id) {
+function focusNode(id, record) {
   const node = cy.$id(id);
   if (!node || node.empty()) return;
+  if (record && selectedId && selectedId !== id) pushHistory(selectedId);
   cy.elements().unselect();
   node.select();
   cy.animate({ center: { eles: node }, zoom: Math.max(cy.zoom(), 0.85) }, { duration: 250 });
 }
+
+backBtn.addEventListener('click', () => {
+  const previous = historyStack.pop();
+  updateBack();
+  if (previous) focusNode(previous, false);
+});
+
+foldBtn.addEventListener('click', () => {
+  const groups = [...relList.querySelectorAll('details')];
+  if (!groups.length) return;
+  const anyOpen = groups.some((group) => group.open);
+  groups.forEach((group) => {
+    group.open = !anyOpen;
+    if (group.open) collapsedGroups.delete(group.dataset.relation);
+    else collapsedGroups.add(group.dataset.relation);
+  });
+});
+
+document.addEventListener('keydown', (event) => {
+  const typing = ['INPUT', 'TEXTAREA'].includes(document.activeElement.tagName);
+  if ((event.altKey && event.key === 'ArrowLeft') || (event.key === 'Backspace' && !typing)) {
+    event.preventDefault();
+    backBtn.click();
+  }
+});
 
 function render(payload) {
   const keep = selectedId;
@@ -330,6 +440,9 @@ function render(payload) {
   }
 }
 
+cy.on('tap', 'node', (event) => {
+  if (selectedId && selectedId !== event.target.id()) pushHistory(selectedId);
+});
 cy.on('select', 'node', (event) => {
   selectedId = event.target.id();
   showDetails(event.target);
