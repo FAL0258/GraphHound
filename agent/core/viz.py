@@ -78,7 +78,59 @@ def _node_label(node_id: str, data: Dict[str, Any]) -> str:
     return node_id
 
 
-def build_payload(graph: AssetGraph) -> Dict[str, Any]:
+def payload_from_path(path: str | Path) -> Dict[str, Any]:
+    """Build a payload from either a v2 graph file or a v3 engagement store."""
+    target = Path(path)
+    try:
+        raw = json.loads(target.read_text(encoding="utf-8"))
+    except (json.JSONDecodeError, OSError):
+        raw = {}
+    if isinstance(raw, dict) and "engagements" in raw:
+        from agent.core.scope import ScopeStore
+
+        return build_store_payload(ScopeStore.load(target))
+    return build_payload(AssetGraph.load(target))
+
+
+def build_store_payload(store) -> Dict[str, Any]:
+    """Merge every engagement into one payload; ids are namespaced per scope."""
+    nodes: List[Dict[str, Any]] = []
+    edges: List[Dict[str, Any]] = []
+    scopes: List[Dict[str, Any]] = []
+
+    for engagement_id, engagement in store.engagements.items():
+        single = build_payload(engagement.graph)
+        prefix = f"{engagement_id}::"
+        for node in single["elements"]["nodes"]:
+            node["data"]["id"] = prefix + node["data"]["id"]
+            node["data"]["scope"] = engagement_id
+            nodes.append(node)
+        for edge in single["elements"]["edges"]:
+            edge["data"]["id"] = prefix + edge["data"]["id"]
+            edge["data"]["source"] = prefix + edge["data"]["source"]
+            edge["data"]["target"] = prefix + edge["data"]["target"]
+            edge["data"]["scope"] = engagement_id
+            edges.append(edge)
+        scopes.append(
+            {
+                "id": engagement_id,
+                "label": engagement.label or engagement_id,
+                "kind": engagement.kind,
+                "nodes": len(single["elements"]["nodes"]),
+                "active": engagement_id == store.active,
+            }
+        )
+
+    return {
+        "generated_at": datetime.now(timezone.utc).isoformat(),
+        "counts": {"nodes": len(nodes), "edges": len(edges)},
+        "elements": {"nodes": nodes, "edges": edges},
+        "legend": NODE_COLORS,
+        "scopes": scopes,
+    }
+
+
+def build_payload(graph: AssetGraph, scope: str | None = None) -> Dict[str, Any]:
     """Turn the graph into Cytoscape elements, with type/state driven styling."""
     nodes: List[Dict[str, Any]] = []
     edges: List[Dict[str, Any]] = []
@@ -101,6 +153,7 @@ def build_payload(graph: AssetGraph) -> Dict[str, Any]:
                     "explored": explored,
                     "color": color,
                     "priority": data.get("priority", 0),
+                    "scope": scope,
                     "details": {
                         key: value
                         for key, value in data.items()
@@ -154,7 +207,9 @@ HTML_TEMPLATE = """<!doctype html>
   #status.static { color:#9ca3af; }
   #status.live { color:#34d399; }
   #status.stale { color:#fbbf24; }
-  #search { margin-left:auto; background:#111827; border:1px solid #1f2937;
+  #scope-picker { background:#111827; border:1px solid #1f2937; color:#e5e7eb;
+                  border-radius:6px; padding:4px 6px; margin-left:auto; max-width:240px; }
+  #search { background:#111827; border:1px solid #1f2937;
             color:#e5e7eb; border-radius:6px; padding:5px 9px; width:220px; }
   #cy { position:absolute; inset:52px 260px 0 0; }
   #side { position:absolute; top:52px; right:0; bottom:0; width:260px;
@@ -213,6 +268,7 @@ HTML_TEMPLATE = """<!doctype html>
   <span class="pill">nodes <b id="n-count">0</b></span>
   <span class="pill">edges <b id="e-count">0</b></span>
   <span class="pill" id="status"></span>
+  <select id="scope-picker" hidden></select>
   <input id="search" placeholder="filter nodes…"/>
 </header>
 <div id="cy"></div>
@@ -293,6 +349,7 @@ try {
   if (Array.isArray(saved)) hiddenTypes = new Set(saved);
 } catch (error) { /* file:// or privacy mode: keep defaults */ }
 let searchTerm = '';
+let currentScope = 'all';
 
 function persistHidden() {
   try { localStorage.setItem(STORAGE_KEY, JSON.stringify([...hiddenTypes])); }
@@ -337,7 +394,9 @@ function applyFilters() {
     const matches = !term
       || node.id().toLowerCase().includes(term)
       || String(node.data('label')).toLowerCase().includes(term);
-    const visible = !hiddenTypes.has(node.data('type')) && matches;
+    const nodeScope = node.data('scope');
+    const scopeOk = currentScope === 'all' || !nodeScope || nodeScope === currentScope;
+    const visible = !hiddenTypes.has(node.data('type')) && matches && scopeOk;
     node.style('display', visible ? 'element' : 'none');
   });
   cy.edges().forEach((edge) => {
@@ -353,6 +412,40 @@ function applyFilters() {
 function relayout() {
   cy.elements(':visible').layout(LAYOUT).run();
 }
+
+const scopePicker = document.getElementById('scope-picker');
+
+function populateScopes(payload) {
+  const scopes = payload.scopes || [];
+  if (scopes.length <= 1) {
+    scopePicker.hidden = true;
+    scopePicker.textContent = '';
+    currentScope = 'all';
+    return;
+  }
+  const previous = currentScope;
+  scopePicker.textContent = '';
+  const all = document.createElement('option');
+  all.value = 'all';
+  all.textContent = `all scopes (${scopes.length})`;
+  scopePicker.appendChild(all);
+  scopes.forEach((scope) => {
+    const option = document.createElement('option');
+    option.value = scope.id;
+    option.textContent = `${scope.label} · ${scope.nodes}`;
+    scopePicker.appendChild(option);
+  });
+  scopePicker.hidden = false;
+  const keep = scopes.some((scope) => scope.id === previous) ? previous : 'all';
+  scopePicker.value = keep;
+  currentScope = keep;
+}
+
+scopePicker.addEventListener('change', () => {
+  currentScope = scopePicker.value;
+  applyFilters();
+  relayout();
+});
 
 function toggleType(type) {
   if (hiddenTypes.has(type)) hiddenTypes.delete(type);
@@ -525,6 +618,7 @@ function render(payload) {
   payload.elements.nodes.forEach((node) => {
     counts[node.data.type] = (counts[node.data.type] || 0) + 1;
   });
+  populateScopes(payload);
   buildLegend(counts, payload.legend);
   applyFilters();
   relayout();
@@ -628,10 +722,10 @@ class _GraphHandler(BaseHTTPRequestHandler):
 
     def do_GET(self) -> None:  # noqa: N802 - http.server API
         if self.path in ("/", "/index.html"):
-            body = render_html(build_payload(AssetGraph.load(self.graph_path)), live=True).encode()
+            body = render_html(payload_from_path(self.graph_path), live=True).encode()
             content_type = "text/html; charset=utf-8"
         elif self.path.startswith("/graph.json"):
-            body = json.dumps(build_payload(AssetGraph.load(self.graph_path))).encode()
+            body = json.dumps(payload_from_path(self.graph_path)).encode()
             content_type = "application/json"
         else:
             self.send_error(404)
@@ -673,7 +767,7 @@ def main() -> int:
         serve(graph_path, args.serve, open_browser=args.open)
         return 0
 
-    payload = build_payload(AssetGraph.load(graph_path))
+    payload = payload_from_path(graph_path)
     if args.out:
         out = Path(args.out)
         out.write_text(render_html(payload), encoding="utf-8")

@@ -58,6 +58,35 @@ The core engineering objectives are:
 
 ---
 
+## Engagement Scopes (multi-challenge runs)
+
+One artefact keeps the whole run as a log, while every tool call reads and writes only the
+**engagement** it targets. Frontier ranking, dedupe, `host_state` and the `⚠ SURFACE` hint
+never leak between independent challenges.
+
+| Target shape | Engagement | Why |
+|---|---|---|
+| `192.168.87.20:<published_port>` (HunXiang) | `instance`, key `ip:port` | every challenge shares the range host; the port identifies the instance |
+| any other host / CIDR (HTB-style box) | `host`, key `ip` | ports and vhosts of one box are correlated; the box *is* the unit |
+| target-less command (`python3 x.py`) | sticky, stays in the active engagement | scripts rarely repeat the target on the command line |
+| explicit `scope` in the payload, or `graph_cli scope use` | as given | manual override for multi-port instances or named runs |
+
+Resolution is automatic from the target of each call — the agent never sets or resets a
+scope. Enable with `GRAPHOUND_SCOPING=1` (default off, so single-graph runs are
+unchanged); `GRAPHOUND_SCOPE_MODE=instance|host` forces one shape. A v2 single-graph file
+is migrated into a `legacy` engagement the first time scoping is enabled.
+
+```bash
+python -m agent.core.graph_cli scopes                 # every engagement: nodes, flags, actions
+python -m agent.core.graph_cli scope use 192.168.87.20:40565
+python -m agent.core.graph_cli scope export 192.168.87.20:40565 --out ch_084.json
+./reset-run.sh --keep-history                         # archive runs/<UTC>/ before wiping
+```
+
+The viewer merges all engagements into one diagram with a **scope selector** in the
+header (`all scopes` or a single engagement); node ids are namespaced per scope, so
+`host:192.168.87.20` can appear once per challenge without collisions.
+
 ## Restore & Bring-Up Procedure (every evaluation run)
 
 Hermes is reset by **restoring the clean VM snapshot** (no in-guest wipe script); GraphHound's own runtime state lives in `~/GraphHound/data/` and is wiped with `./reset-run.sh`.

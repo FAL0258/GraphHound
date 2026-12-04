@@ -101,6 +101,26 @@ def _utc_now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
+def atomic_write_json(path: str | Path, payload: Any) -> Path:
+    """Write JSON atomically: temp file in the same directory + fsync + os.replace."""
+    target_path = Path(path)
+    target_path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(
+        dir=str(target_path.parent), prefix=f".{target_path.stem}.", suffix=".tmp"
+    )
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            json.dump(_json_safe(payload), handle, indent=2, sort_keys=True)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp_name, target_path)
+    except BaseException:
+        if os.path.exists(tmp_name):
+            os.unlink(tmp_name)
+        raise
+    return target_path
+
+
 def _json_safe(value: Any) -> Any:
     if isinstance(value, (str, int, float, bool)) or value is None:
         return value
@@ -1100,23 +1120,7 @@ class AssetGraph:
     def save(self, path: Optional[str | Path] = None) -> Path:
         """Atomically persist to JSON (temp file in the same dir + ``os.replace``)."""
         target_path = Path(path) if path else self.storage_path
-        target_path.parent.mkdir(parents=True, exist_ok=True)
-        payload = self.to_dict()
-
-        fd, tmp_name = tempfile.mkstemp(
-            dir=str(target_path.parent), prefix=".asset_graph.", suffix=".tmp"
-        )
-        try:
-            with os.fdopen(fd, "w", encoding="utf-8") as handle:
-                json.dump(payload, handle, indent=2, sort_keys=True)
-                handle.flush()
-                os.fsync(handle.fileno())
-            os.replace(tmp_name, target_path)
-        except BaseException:
-            if os.path.exists(tmp_name):
-                os.unlink(tmp_name)
-            raise
-        return target_path
+        return atomic_write_json(target_path, self.to_dict())
 
     @classmethod
     def load(cls, path: str | Path = config.ASSET_GRAPH_PATH) -> "AssetGraph":
@@ -1150,4 +1154,5 @@ __all__ = [
     "NodeType",
     "ScanStatus",
     "assert_in_scope",
+    "atomic_write_json",
 ]

@@ -15,12 +15,25 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
-# Legacy flag kept as a no-op so older runbooks keep working.
-[[ "${1:-}" == "--graph" ]] || true
+# --keep-history: archive the current graph (the log) before wiping it.
+KEEP_HISTORY=0
+for arg in "$@"; do
+  case "${arg}" in
+    --keep-history) KEEP_HISTORY=1 ;;
+    --graph) ;;  # legacy no-op
+  esac
+done
 
 echo "[reset-run] project root: ${ROOT}"
 
 # 1. Runtime graph state (gitignored; regenerated per run)
+if [[ "${KEEP_HISTORY}" -eq 1 && -f "${ROOT}/data/asset_graph.json" ]]; then
+  ARCHIVE="${ROOT}/runs/$(date -u +%Y%m%dT%H%M%SZ)"
+  mkdir -p "${ARCHIVE}"
+  cp "${ROOT}/data/asset_graph.json" "${ARCHIVE}/asset_graph.json"
+  [[ -f "${ROOT}/data/run_events.jsonl" ]] && cp "${ROOT}/data/run_events.jsonl" "${ARCHIVE}/run_events.jsonl"
+  echo "[reset-run] archived run state -> ${ARCHIVE}"
+fi
 rm -f "${ROOT}/data/asset_graph.json"
 rm -f "${ROOT}/data/asset_graph.json".*
 rm -f "${ROOT}/data/failure_dossier.jsonl"

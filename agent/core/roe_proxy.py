@@ -46,6 +46,7 @@ from agent.core import config
 from agent.core.budget import audit_command
 from agent.core.graph import AssetGraph
 from agent.core.mcp_sse import MCPSSEClient, MCPSSEError
+from agent.core.scope import ScopeStore
 from agent.core.safety import DEFAULT_VALIDATOR, ScopeViolationError
 from tools.parsers import parse_tool_output, summarize_fallback
 
@@ -487,6 +488,21 @@ def create_app(
     app.state.sse_client = None
     app.state.sse_lock = asyncio.Lock()
     app.state.run_events_path = str(run_events_path or config.RUN_EVENTS_PATH)
+    app.state.scoping = bool(config.SCOPING_ENABLED)
+    app.state.scope_mode = config.SCOPE_MODE
+
+    def _open_graph(target: Optional[str] = None, explicit: Optional[str] = None):
+        """Return ``(store|None, AssetGraph)`` for the engagement this call targets."""
+        if not app.state.scoping:
+            return None, AssetGraph.load(app.state.graph_path)
+        store = ScopeStore.load(app.state.graph_path, mode=app.state.scope_mode)
+        return store, store.graph_for(target, explicit)
+
+    def _commit_graph(store, graph: AssetGraph) -> None:
+        if store is None:
+            graph.save(app.state.graph_path)
+        else:
+            store.save()
     # Identical impossible commands should not be retried blindly.
     app.state.budget_refusals: Dict[str, int] = {}
 
@@ -666,7 +682,7 @@ def create_app(
             return JSONResponse(status_code=200, content=message)
 
         async with app.state.graph_lock:
-            graph = AssetGraph.load(app.state.graph_path)
+            scope_store, graph = _open_graph(target, (arguments or {}).get("scope"))
             before = graph.snapshot()
             try:
                 processed, parsed, delta = _postprocess_message(
@@ -680,7 +696,7 @@ def create_app(
                         )
                 if parsed.get("ok"):
                     graph.record_action(tool_name, target, dict(params_for_hash))
-                graph.save(app.state.graph_path)
+                _commit_graph(scope_store, graph)
                 counts = delta.get("counts", {})
                 zero_yield = counts.get("new_nodes", 0) == 0
                 _log_event(
@@ -764,7 +780,7 @@ def create_app(
                         retry_count=retries,
                         reason=message[:300],
                     )
-                    graph = AssetGraph.load(app.state.graph_path)
+                    _, graph = _open_graph(target, (payload or {}).get("scope"))
                     frontier = graph.get_frontier(top_k=3)
                     return JSONResponse(
                         status_code=403,
@@ -781,7 +797,7 @@ def create_app(
 
                 # Warn (do not block) when the exact same command already ran:
                 # polls look identical but should vary their interval.
-                graph = AssetGraph.load(app.state.graph_path)
+                _, graph = _open_graph(target, (payload or {}).get("scope"))
                 already_ran, digest = graph.has_executed(
                     tool_name, target, {"command": command_value}
                 )
@@ -820,7 +836,7 @@ def create_app(
                 )
 
             if dedupe:
-                graph = AssetGraph.load(app.state.graph_path)
+                _, graph = _open_graph(target, (payload or {}).get("scope"))
                 already_ran, digest = graph.has_executed(tool_name, target, payload)
                 if already_ran:
                     frontier = graph.get_frontier(top_k=config.FRONTIER_TOP_K)
@@ -860,7 +876,8 @@ def create_app(
         except httpx.TimeoutException as exc:
             elapsed = round(time.perf_counter() - started, 1)
             logger.error("upstream REST timed out after %ss: %s", elapsed, exc)
-            frontier = AssetGraph.load(app.state.graph_path).get_frontier(top_k=3)
+            _, timeout_graph = _open_graph(target, (payload or {}).get("scope"))
+            frontier = timeout_graph.get_frontier(top_k=3)
             next_best = frontier[0]["id"] if frontier else None
             command_text = str((payload or {}).get("command") or "")[:300]
             _log_event(
@@ -925,7 +942,7 @@ def create_app(
             )
 
         async with app.state.graph_lock:
-            graph = AssetGraph.load(app.state.graph_path)
+            scope_store, graph = _open_graph(target, (payload or {}).get("scope"))
             before = graph.snapshot()
             try:
                 parsed = parse_tool_output(
@@ -945,7 +962,7 @@ def create_app(
                     )
                 if parsed.get("ok"):
                     graph.record_action(tool_name, target, payload or {})
-                graph.save(app.state.graph_path)
+                _commit_graph(scope_store, graph)
                 counts = delta.get("counts", {})
                 command_text = str((payload or {}).get("command") or "")[:160]
                 zero_yield = counts.get("new_nodes", 0) == 0
@@ -1002,7 +1019,18 @@ def create_app(
 
     @app.get("/healthz")
     async def healthz() -> Dict[str, Any]:
-        graph = AssetGraph.load(app.state.graph_path)
+        if app.state.scoping:
+            store = ScopeStore.load(app.state.graph_path, mode=app.state.scope_mode)
+            graph = store.graph_for()
+            scope_payload = {
+                "enabled": True,
+                "mode": app.state.scope_mode,
+                "active": store.active,
+                "count": len(store.engagements),
+            }
+        else:
+            graph = AssetGraph.load(app.state.graph_path)
+            scope_payload = {"enabled": False, "mode": app.state.scope_mode}
         snapshot = graph.get_prompt_snapshot(top_k=1)
         return {
             "status": "ok",
@@ -1011,6 +1039,7 @@ def create_app(
             "upstream_sse_path": config.UPSTREAM_SSE_PATH,
             "graph_path": app.state.graph_path,
             "run_events_path": app.state.run_events_path,
+            "scoping": scope_payload,
             "timeouts": config.TIMEOUT_HIERARCHY,
             "graph_totals": snapshot["graph_totals"],
         }
@@ -1077,7 +1106,7 @@ def create_app(
                 )
 
             # ---- 2. Duplicate action gate ---------------------------------
-            graph = AssetGraph.load(app.state.graph_path)
+            _, graph = _open_graph(target, (arguments or {}).get("scope"))
             already_ran, digest = graph.has_executed(tool_name, target, params_for_hash)
             if already_ran:
                 frontier = graph.get_frontier(top_k=config.FRONTIER_TOP_K)
@@ -1259,7 +1288,7 @@ def create_app(
 
         if "text/event-stream" in content_type:
             async with app.state.graph_lock:
-                graph = AssetGraph.load(app.state.graph_path)
+                scope_store, graph = _open_graph(target, (arguments or {}).get("scope"))
                 before = graph.snapshot()
                 try:
                     rewritten, processed = _postprocess_sse(
@@ -1267,7 +1296,7 @@ def create_app(
                     )
                     if processed:
                         graph.record_action(tool_name, target, params_for_hash)
-                    graph.save(app.state.graph_path)
+                    _commit_graph(scope_store, graph)
                 except Exception as exc:  # noqa: BLE001
                     logger.exception("SSE post-processing failed: %s", exc)
                     return _response_from_upstream(upstream)

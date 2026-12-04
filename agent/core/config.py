@@ -177,6 +177,15 @@ MAX_SHELL_TIMEOUT: Final[int] = 240
 MAX_SCRIPT_DEADLINE: Final[int] = 180
 #: Advisory ceiling for a single HTTP probe timeout inside a script.
 MAX_PROBE_TIMEOUT: Final[int] = 10
+#: Engagement scoping: one JSON artefact, one subgraph per challenge/box.
+#: Off by default so existing single-graph runs are untouched.
+SCOPING_ENABLED: Final[bool] = os.environ.get(
+    "GRAPHOUND_SCOPING", "0"
+).strip().lower() in {"1", "true", "yes", "on"}
+#: auto = instance-per-port on the shared range host, host-wide elsewhere.
+#: instance / host force one shape for every target.
+SCOPE_MODE: Final[str] = os.environ.get("GRAPHOUND_SCOPE_MODE", "auto").strip().lower()
+
 #: When true, budget violations are refused pre-flight instead of burning a call.
 BUDGET_ENFORCE: Final[bool] = os.environ.get(
     "GRAPHOUND_ENFORCE_BUDGET", "1"

@@ -158,6 +158,7 @@ SSH into the **Agent VM** (`ssh kali@192.168.87.10`) using `tmux` or separate ta
    #     timeout: 300                    # > proxy 270s upstream wait
    # Transport overrides: GRAPHOUND_UPSTREAM_MODE=auto|streamable|sse
    #                      GRAPHOUND_UPSTREAM_SSE_PATH=/sse
+   # Engagement scoping:  GRAPHOUND_SCOPING=1   GRAPHOUND_SCOPE_MODE=auto|instance|host
    ```
 3. **Graph viewer (optional, Tab C):**
    ```bash
