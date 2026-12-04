@@ -100,3 +100,22 @@ def test_lint_allow_marker_exempts_a_line(tmp_path):
         write(tmp_path, MINIMAL_OK + "10.0.0.5  <!-- lint:allow -->\n"), strict=False
     )
     assert errors == 0
+
+
+def test_every_advisory_tag_is_documented_in_the_state_skill():
+    """A new `⚠ TAG` in the proxy must appear in graphhound-state, or the agent is blind."""
+    import re
+
+    root = Path(__file__).resolve().parents[1]
+    proxy = (root / "agent/core/roe_proxy.py").read_text(encoding="utf-8")
+    skill = (
+        root / ".hermes/skills/security/graphhound-state/SKILL.md"
+    ).read_text(encoding="utf-8")
+
+    tags = set(re.findall(r"⚠ ([A-Z]+):", proxy))
+    assert tags, "no advisory tags found in the proxy"
+    missing = sorted(tag for tag in tags if tag not in skill)
+    assert not missing, f"undocumented advisory tag(s): {missing}"
+
+    for token in ("[RoE-PROXY]", "Graph Δ", "Frontier Top-K"):
+        assert token in skill, f"{token!r} missing from graphhound-state"

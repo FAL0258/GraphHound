@@ -165,6 +165,35 @@ ids in a `SKILL.md`, warns on recipe/tool detail, and requires the lifecycle sec
 (When to Use, Prerequisites, Lifecycle, State, Budgets, Failure/Escalation,
 Anti-patterns, Verification). Reference files are exempt from the structural checks.
 
+### Advisory vocabulary (keep the skill in sync)
+
+Every tool result can carry a small, fixed vocabulary. The agent's `graphhound-state` skill
+documents each line; if the proxy learns a new one, that table must be updated in the same
+commit or the agent meets an unknown signal mid-run.
+
+| Signal | Emitted by | Meaning |
+|---|---|---|
+| `[RoE-PROXY] tool=… parser=… exit=… status=…` | `_build_summary_block` | which parser classified the output |
+| `**Graph Δ** …` / `Frontier Top-K` | `compute_top_k_delta` | what the call changed, and what to try next |
+| `⚠ BUDGET: …` | `budget.audit_command` | the command's own runtime budget is too large for the proxy window |
+| `⚠ REPEAT: …` | `_handle_rest` | the identical command already ran; a re-run cannot add state |
+| `⚠ SURFACE: …` | `_surface_note` | known open ports on the host, or a target port that is not among them |
+| `403 roe_violation` / `403 budget_violation` | `safety` / `budget` | refused pre-flight; the message carries the remediation |
+| `duplicate_action` (200) | dedupe gate | refused post-flight style; the error body carries the frontier |
+| `504 timeout` / `timeout` event | upstream timeout | result unknown, upstream may still be running |
+| JSON-RPC `-32001` / `-32002` / `-32003` | MCP path | scope / duplicate / transport failure |
+
+**Change checklist** (same commit, in this order):
+
+1. add or rename the line where it is produced (`agent/core/roe_proxy.py`, `budget.py`,
+   `safety.py`);
+2. update the table in `.hermes/skills/security/graphhound-state/SKILL.md` and bump its
+   `version:` when the meaning changes;
+3. run `python script/skill_lint.py` (and `pytest` — `tests/test_skill_lint.py` asserts every
+   `⚠ <TAG>` emitted by the proxy is documented in the skill);
+4. if a new event kind is added, teach `script/run_report.py` to count it and note it in
+   `data/run_events.jsonl` docs above.
+
 ## Restore & Bring-Up Procedure (every evaluation run)
 
 Hermes is reset by **restoring the clean VM snapshot** (no in-guest wipe script); GraphHound's own runtime state lives in `~/GraphHound/data/` and is wiped with `./reset-run.sh`.
