@@ -513,13 +513,12 @@ def create_app(
 
     def _commit_graph(store, graph: AssetGraph) -> None:
         if store is None:
-            graph.save(app.state.graph_path)
+            graph.save(app.state.graph_path)   # engagement mode: file == log
         else:
-            store.save()
-            # Projection: the "current state engine file" always holds only the
-            # active challenge, so it can be inspected/reset independently of the log.
-            if app.state.mode == "challenge":
-                graph.save(config.CURRENT_CHALLENGE_PATH)
+            store.save()                       # challenge mode: v3 log of all challenges
+        # Active state, same path in both modes: challenge = active subgraph,
+        # engagement = the whole graph. This is what tooling reads for "now".
+        graph.save(config.CURRENT_GRAPH_PATH)
     # Identical impossible commands should not be retried blindly.
     app.state.budget_refusals: Dict[str, int] = {}
 
@@ -1046,7 +1045,8 @@ def create_app(
                 "active": store.active,
                 "count": len(store.engagements),
                 "challenge_window": app.state.challenge_window,
-                "current_path": str(config.CURRENT_CHALLENGE_PATH),
+                "current_path": str(config.CURRENT_GRAPH_PATH),
+                "log_path": app.state.graph_path,
             }
         else:
             graph = AssetGraph.load(app.state.graph_path)

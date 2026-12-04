@@ -756,13 +756,22 @@ def serve(graph_path: Path, port: int, open_browser: bool = False) -> None:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Visualise data/asset_graph.json")
-    parser.add_argument("--graph", default=str(config.ASSET_GRAPH_PATH))
+    parser.add_argument(
+        "--graph",
+        default=str(config.ASSET_GRAPH_PATH),
+        help="log file (default) — use --current for the active state",
+    )
+    parser.add_argument(
+        "--current",
+        action="store_true",
+        help="render the active state file (data/current_graph.json) instead of the log",
+    )
     parser.add_argument("--out", help="write a static HTML snapshot here")
     parser.add_argument("--serve", type=int, metavar="PORT", help="serve a live view")
     parser.add_argument("--open", action="store_true", help="open a browser (with --serve)")
     args = parser.parse_args()
 
-    graph_path = Path(args.graph)
+    graph_path = Path(config.CURRENT_GRAPH_PATH if args.current else args.graph)
     if args.serve:
         serve(graph_path, args.serve, open_browser=args.open)
         return 0

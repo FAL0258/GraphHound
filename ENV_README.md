@@ -148,7 +148,8 @@ SSH into the **Agent VM** (`ssh kali@192.168.87.10`) using `tmux` or separate ta
 2. **Start Deterministic RoE Guardrail Proxy (Tab B):**
    ```bash
    cd ~/GraphHound && source .venv/bin/activate
-   python -m agent.core.roe_proxy
+   python -m agent.core.roe_proxy --mode challenge   # or --mode engagement
+   # State: data/current_graph.json   Log: data/asset_graph.json
    # Serves both the MCP endpoint (/mcp) and a REST interceptor for the Flask
    # kali-server-mcp API. Point the stdio MCP client at it (~/.hermes/config.yaml):
    #   kali-mcp:

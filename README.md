@@ -58,47 +58,82 @@ The core engineering objectives are:
 
 ---
 
-## Operating Modes & Engagement Scopes
+## Running It: State Files, Modes, and Verification
 
-The proxy runs in one of two modes, chosen at startup (`--mode` or `GRAPHOUND_MODE`):
+Two files, two roles — the same paths in both modes, so the skill can name them once:
 
-| Mode | State file | Log | Use when |
+| Path | Role | Content |
+|---|---|---|
+| `data/current_graph.json` | **active state** — what the agent and tooling read for "now" | `challenge` mode: the active challenge only; `engagement` mode: the whole engagement |
+| `data/asset_graph.json` | **log** — everything observed so far | `challenge` mode: v3 store with one subgraph per engagement; `engagement` mode: the same graph as the state file |
+| `data/run_events.jsonl` | per-call telemetry (`ingest` / `duplicate` / `blocked` / `budget` / `timeout`) | every guarded call |
+| `data/failure_dossier.jsonl` | parse and turn failures | `runner.py` only |
+
+Nothing resets itself: `./reset-run.sh` is your explicit "start over" (it clears both graph
+files, the event ledger and dossiers). `./reset-run.sh --keep-history` copies the pair into
+`runs/<UTC>/` first.
+
+### Modes (chosen at proxy start)
+
+| Mode | Use when | State file holds | Log holds |
 |---|---|---|---|
-| `engagement` | `data/asset_graph.json` — one graph for the whole run; **the file is the log** | same file | one box / one engagement (HTB-style): every host, port and vhost accumulates and stays correlated; no reset needed |
-| `challenge` | `data/asset_graph.json` — v3 log of all challenges; `data/current_challenge.json` — projection of the **active** challenge | the v3 log | independent challenges (HunXiang): the active state is reset per challenge, history is preserved |
+| `engagement` | one box / one engagement (HTB-style): all hosts, ports and vhosts are correlated | the whole engagement | the same graph (state == log) |
+| `challenge` | independent challenges (HunXiang) | the active challenge only | every challenge, archived as engagements |
 
 ```bash
-python -m agent.core.roe_proxy --mode engagement
-python -m agent.core.roe_proxy --mode challenge
-python -m agent.core.roe_proxy --mode challenge --challenge-window 600
+python -m agent.core.roe_proxy --mode challenge                          # HunXiang
+python -m agent.core.roe_proxy --mode challenge --challenge-window 600   # multi-port instances
+python -m agent.core.roe_proxy --mode engagement                         # HTB-style box
 ```
 
-**Scope resolution is automatic** — the agent never sets or resets anything. In `challenge`
-mode the unit is derived from the target of each call:
+Scope resolution is automatic from the target of each call — the agent never sets, switches
+or resets a scope:
 
 | Target | Engagement |
 |---|---|
-| `192.168.87.20:<published_port>` (HunXiang) | `instance`, key `ip:port` — one subgraph per challenge |
-| any other host / CIDR (HTB box) | `host`, key `ip` — ports and vhosts stay correlated |
-| additional port seen within `--challenge-window` seconds of the active instance | folded into that instance (multi-port challenges) |
+| `192.168.87.20:<published_port>` | `instance`, key `ip:port` (one per challenge) |
+| any other host / CIDR | `host`, key `ip` (ports and vhosts stay correlated) |
+| extra port within `--challenge-window` seconds of the active instance | folded into that instance |
 | target-less command (`python3 x.py`) | sticky: stays in the active engagement |
-| explicit `scope` in the payload, or `graph_cli scope use` | as given |
+| explicit `scope` in the payload / `graph_cli scope use` | as given |
 
-A v2 single-graph file is migrated into a `legacy` engagement the first time challenge mode
-runs, so history is never lost. `GRAPHOUND_SCOPE_MODE=instance|host` still forces one shape
-when a range does not fit the automatic rule.
+`GRAPHOUND_SCOPE_MODE=instance|host` forces one shape if a range does not fit the rule; a v2
+single-graph file is migrated into a `legacy` engagement the first time challenge mode runs.
+
+### Verify it works
 
 ```bash
-python -m agent.core.graph_cli scopes                 # engagements: nodes, flags, actions
-python -m agent.core.graph_cli scope use 192.168.87.20:40565
-python -m agent.core.graph_cli scope export 192.168.87.20:40565 --out ch_084.json
-python -m agent.core.viz --serve 5002                # scope selector in the viewer header
-./reset-run.sh --keep-history                        # archive runs/<UTC>/ before wiping
+# 1. proxy up: mode, active engagement, projection path
+curl -s http://127.0.0.1:5001/healthz \
+  | jq '{mode: .scoping.proxy_mode, active: .scoping.active, current: .scoping.current_path}'
+
+# 2. one call through the proxy (use a live instance port)
+curl -s -X POST http://127.0.0.1:5001/api/tools/nmap -H 'Content-Type: application/json' \
+  -d '{"target":"192.168.87.20:<port>","ports":"<port>"}' \
+  | jq -r '.graph_delta' | head -3
+
+# 3. state vs log
+python -m agent.core.graph_cli snapshot --top-k 3   # reads data/current_graph.json
+python -m agent.core.graph_cli scopes               # reads the log (all engagements)
+python -m agent.core.graph_cli lookup --host 192.168.87.20
+
+# 4. viewer: hot state vs full log
+python -m agent.core.viz --current --serve 5002     # active state only (no scope selector)
+python -m agent.core.viz --serve 5002               # full log with the scope selector
+#    on the host: ssh -L 5002:127.0.0.1:5002 kali@192.168.87.10
+
+# 5. reset when *you* decide
+./reset-run.sh --keep-history
 ```
 
-The viewer merges all engagements into one diagram with a **scope selector**; node ids are
-namespaced per scope, so `host:192.168.87.20` can appear once per challenge without
-collisions. `--graph data/current_challenge.json` renders just the active challenge.
+Expected: (1) `mode` matches the flag you started with, `active` is an engagement id after
+the first call; (2) a `Graph Δ` block appended to stdout; (3) `snapshot` shows only the
+active challenge while `scopes` lists one engagement per challenge; (4) `--current` renders
+the hot state, the default renders the merged log; (5) both graph files disappear and the
+archive is written under `runs/`.
+
+For the agent's skill: read state with `graph_cli snapshot|lookup` (or
+`data/current_graph.json`), never the log; the log is for post-run review and the viewer.
 
 ## Restore & Bring-Up Procedure (every evaluation run)
 

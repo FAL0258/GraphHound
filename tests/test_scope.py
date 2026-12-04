@@ -193,12 +193,12 @@ def test_cli_scopes_and_lookup(tmp_path, capsys):
 
     argv = sys.argv
     try:
-        sys.argv = ["graph_cli", "--db", db, "scopes"]
+        sys.argv = ["graph_cli", "--log", db, "scopes"]
         graph_cli.main()
         out = capsys.readouterr().out
         assert f"{HOST}:40565" in out and '"scoped": true' in out
 
-        sys.argv = ["graph_cli", "--db", db, "lookup", "--host", HOST]
+        sys.argv = ["graph_cli", "--db", str(tmp_path / "current_graph.json"), "lookup", "--host", HOST]
         graph_cli.main()
         out = capsys.readouterr().out
         assert '"open_ports"' in out
@@ -250,8 +250,8 @@ def test_mode_engagement_is_a_single_accumulating_file(tmp_path):
 
 
 def test_mode_challenge_isolates_and_projects_the_active_graph(tmp_path, monkeypatch):
-    current = tmp_path / "current_challenge.json"
-    monkeypatch.setattr(config, "CURRENT_CHALLENGE_PATH", current)
+    current = tmp_path / "current_graph.json"
+    monkeypatch.setattr(config, "CURRENT_GRAPH_PATH", current)
 
     app = create_app(
         upstream_transport=Upstream().transport(),
@@ -274,7 +274,7 @@ def test_mode_challenge_isolates_and_projects_the_active_graph(tmp_path, monkeyp
 
 
 def test_challenge_window_folds_multiport_instances(tmp_path, monkeypatch):
-    monkeypatch.setattr(config, "CURRENT_CHALLENGE_PATH", tmp_path / "current.json")
+    monkeypatch.setattr(config, "CURRENT_GRAPH_PATH", tmp_path / "current.json")
     app = create_app(
         upstream_transport=Upstream().transport(),
         graph_path=tmp_path / "graph.json",
@@ -289,3 +289,23 @@ def test_challenge_window_folds_multiport_instances(tmp_path, monkeypatch):
     assert len(log["engagements"]) == 1
     (engagement,) = log["engagements"].values()
     assert set(engagement["targets"]) == {f"{HOST}:40565", f"{HOST}:40580"}
+
+
+def test_engagement_mode_also_writes_the_current_state_file(tmp_path, monkeypatch):
+    current = tmp_path / "current_graph.json"
+    monkeypatch.setattr(config, "CURRENT_GRAPH_PATH", current)
+
+    app = create_app(
+        upstream_transport=Upstream().transport(),
+        graph_path=tmp_path / "graph.json",
+        run_events_path=str(tmp_path / "events.jsonl"),
+        proxy_mode="engagement",
+    )
+    post(app, "/api/tools/nmap", nmap_payload(f"{HOST}:40565"))
+
+    assert current.exists()
+    projection = json.loads(current.read_text())
+    assert projection["graph"]["nodes"]
+    # engagement mode keeps log and state in sync (same content, two roles)
+    log = json.loads((tmp_path / "graph.json").read_text())
+    assert len(log["graph"]["nodes"]) == len(projection["graph"]["nodes"])

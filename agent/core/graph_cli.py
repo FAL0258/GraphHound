@@ -67,8 +67,13 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="GraphHound asset-graph CLI")
     parser.add_argument(
         "--db",
+        default=str(config.CURRENT_GRAPH_PATH),
+        help="Active state file (default data/current_graph.json)",
+    )
+    parser.add_argument(
+        "--log",
         default=str(config.ASSET_GRAPH_PATH),
-        help="Path to asset_graph.json",
+        help="Log file holding every engagement (default data/asset_graph.json)",
     )
     sub = parser.add_subparsers(dest="cmd", required=True)
 
@@ -99,7 +104,11 @@ def main() -> None:
     mark_p.add_argument("--status", choices=[s.value for s in ScanStatus], required=True)
 
     args = parser.parse_args()
-    store, graph = _open(args.db)
+    # Engagement management always reads the log; state queries read the active file.
+    if args.cmd in ("scopes", "scope"):
+        store, graph = _open(args.log)
+    else:
+        store, graph = _open(args.db)
 
     if args.cmd == "scopes":
         print(json.dumps(_summaries(store, graph), indent=2))
@@ -139,8 +148,10 @@ def main() -> None:
         print(json.dumps(graph.get_prompt_snapshot(top_k=args.top_k), indent=2))
 
     elif args.cmd == "lookup":
-        if args.scope and store is not None:
-            graph = store.use(args.scope).graph
+        if args.scope:
+            scoped_store, _ = _open(args.log)
+            if scoped_store is not None:
+                graph = scoped_store.use(args.scope).graph
         print(json.dumps(graph.host_state(args.host), indent=2))
 
     elif args.cmd == "hosts":
@@ -168,6 +179,7 @@ def main() -> None:
                 graph.save(args.db)
             else:
                 store.save()
+            graph.save(config.CURRENT_GRAPH_PATH)
         print(json.dumps({"allowed_new_action": is_new, "action_md5": digest}))
 
     elif args.cmd == "mark":

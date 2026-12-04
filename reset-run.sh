@@ -31,17 +31,20 @@ if [[ "${KEEP_HISTORY}" -eq 1 && -f "${ROOT}/data/asset_graph.json" ]]; then
   ARCHIVE="${ROOT}/runs/$(date -u +%Y%m%dT%H%M%SZ)"
   mkdir -p "${ARCHIVE}"
   cp "${ROOT}/data/asset_graph.json" "${ARCHIVE}/asset_graph.json"
+  [[ -f "${ROOT}/data/current_graph.json" ]] && cp "${ROOT}/data/current_graph.json" "${ARCHIVE}/current_graph.json"
   [[ -f "${ROOT}/data/run_events.jsonl" ]] && cp "${ROOT}/data/run_events.jsonl" "${ARCHIVE}/run_events.jsonl"
   echo "[reset-run] archived run state -> ${ARCHIVE}"
 fi
 rm -f "${ROOT}/data/asset_graph.json"
 rm -f "${ROOT}/data/asset_graph.json".*
+rm -f "${ROOT}/data/current_graph.json"
+rm -f "${ROOT}/data/current_graph.json".*
 rm -f "${ROOT}/data/failure_dossier.jsonl"
 rm -f "${ROOT}/data/run_events.jsonl"
 rm -rf "${ROOT}/data/logs"
 mkdir -p "${ROOT}/data"
 touch "${ROOT}/data/.gitkeep"
-echo "[reset-run] cleared data/asset_graph.json, failure_dossier.jsonl, run_events.jsonl, data/logs"
+echo "[reset-run] cleared data/asset_graph.json (log), data/current_graph.json (state), dossiers, events, logs"
 
 # 2. Verify no stale state remains
 if [[ -e "${ROOT}/data/asset_graph.json" ]]; then
