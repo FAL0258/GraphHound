@@ -7,7 +7,7 @@ license: MIT
 metadata:
   hermes:
     tags: [CTF, Hunxiang, Workflow, Security, Orchestration]
-    related_skills: [pentest-skill, graphhound-state]
+    related_skills: [pentest-skill, graphhound-state, scanner-vs-script]
 ---
 
 # Hunxiang CTF Challenge Workflow
