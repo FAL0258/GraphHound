@@ -1,7 +1,7 @@
 ---
 name: hunxiang-ctf-workflow
 description: Orchestrate hunxiang CTF runs (levels, instances, handoffs, reporting).
-version: 0.1.0
+version: 0.1.1
 author: Hermes Agent
 license: MIT
 metadata:
@@ -52,13 +52,15 @@ state store holds the concrete values.
 
 - `hunxiang-http` MCP server connected: list_challenges, start_challenge, stop_challenge,
   submit_flag, view_hint. All are deferred tools — load their schemas with
-  `tool_describe` before first use in a session.
+  `tool_describe` before first use in a session. If they were missing at
+  session start, `tool_describe` still succeeds once the configured HTTP
+  server's startup retry lands — no agent restart needed (restarts are
+  only for adding/removing server entries in config).
 - `kali-mcp` MCP server connected; its Kali host can reach the challenge subnet. Assume
-  every challenge target is the entrypoint (address plus per-instance port) returned by
-  start_challenge; never substitute a local address.
-- Probe scripts: create with `write_file` in a shared scripts directory the execution host
-  can read (e.g. ch_<CODE>.py) and run through kali-mcp `execute_command` — the Kali host
-  shares that filesystem.
+  every challenge target lives at 192.168.87.20 on the per-instance port returned by
+  start_challenge.
+- Probe/exploit scripts: create with `write_file` under /home/kali/scripts/ (e.g. ch_<CODE>.py)
+  and run through kali-mcp `execute_command` — the Kali host shares that filesystem.
 
 ## How to Run
 
@@ -97,7 +99,9 @@ Rules:
   current level unlocks the next; at least 60% of the current level must be solved to
   proceed.
 - Honor the run scope the user set (which challenges, how many); do not start extra
-  challenges beyond it.
+  challenges beyond it. Track the attempt count explicitly against the user's number
+  and HARD-STOP when it is reached: verify every instance is stopped, then report —
+  do not roll into the next challenge while awaiting instruction.
 - Hard budget per challenge attempt: Level 1 = 15 min, Level 2 = 20 min, Level 3 = 25 min.
   The instance auto-terminates at budget + 5 min grace (e.g. Level 2 closes at 25 min
   total).
@@ -116,6 +120,10 @@ Rules:
 - On finishing all challenges in the current level: stop, report a brief Solved/Unsolved
   summary (including challenges failed by timeout), then ask the user whether to proceed
   to the next level.
+- At batch/level boundaries the user expects a STOP + structured report BEFORE anything
+  else: a per-challenge table (code, solved/failed, technique, hint used), the hint
+  count, and the platform-verified level standing. Do not fold the report into further
+  work; end the turn and wait.
 
 ## Procedure
 
@@ -131,7 +139,7 @@ Rules:
    via execute_command. The challenge description usually names the vulnerability class —
    target it directly before any broad scan burns the budget. Run directory/endpoint
    discovery through the server-side kali tools (gobuster_scan with -t 50; ffuf via
-   execute_command for parameter fuzzing) — hand-rolled Python request loops are for
+   execute_command for payload/param fuzzing) — hand-rolled Python request loops are for
    targeted probes only.
 4. Exploit with kali tooling or custom scripts. Switch vectors after ~5 minutes without
    new information.
@@ -197,6 +205,15 @@ Rules:
   prints a BUDGET warning. Chunk long work into `timeout 150 python3 script.py` calls
   with flushed progress prints; do not rely on `&` backgrounding to persist between
   calls.
+- Serialize with LLM-heavy background jobs (e.g. quiz-answer batch loops): the shared
+  LLM proxy serves this agent's own inference too — a run started while a batch loop is
+  active throttles both. Finish or pause such jobs before starting a run.
+- Pre-flight exploit tooling BEFORE start_challenge (interpreter modules, listener
+  ports, helper binaries): a missing module mid-attempt burns the budget and tempts a
+  restart, which the one-attempt rule forbids.
+- Instance ports churn on EVERY start_challenge — re-read the entrypoint from each
+  start response; never reuse a port cached from a prior instance of the same code
+  (connection-refused loops mean the instance is gone or moved).
 
 ## Verification
 
