@@ -371,3 +371,67 @@ def test_flags_remember_the_command_that_found_them(tmp_path):
     )
     assert graph.graph.nodes[finding]["command"] == "python3 /home/kali/ch_flag.py"
     assert graph.graph.nodes[finding]["created_at"]
+
+
+def test_challenge_hint_splits_a_reused_port(tmp_path):
+    """Two challenges on the same port, identified by script name, must not merge."""
+    store = ScopeStore(tmp_path / "g.json")
+
+    first = store.graph_for(f"{HOST}:35601", hint="ch_apex-002-25")
+    endpoint = first.add_endpoint(f"http://{HOST}:35601", "/flag", status_code=200)
+    first.add_finding(endpoint, "f", "CRITICAL", "flag{AAAA}", "flag")
+
+    second = store.graph_for(f"{HOST}:35601", hint="ch_apex-004-25")
+    endpoint2 = second.add_endpoint(f"http://{HOST}:35601", "/flag", status_code=200)
+    second.add_finding(endpoint2, "f", "CRITICAL", "flag{BBBB}", "flag")
+
+    assert first is not second
+    assert store.active == f"{HOST}:35601#2"
+    assert store.engagements[f"{HOST}:35601"].challenge_hint == "ch_apex-002-25"
+    assert store.engagements[f"{HOST}:35601#2"].challenge_hint == "ch_apex-004-25"
+
+
+def test_same_hint_keeps_one_engagement(tmp_path):
+    store = ScopeStore(tmp_path / "g.json")
+    first = store.graph_for(f"{HOST}:35601", hint="ch_apex-002-25")
+    again = store.graph_for(f"{HOST}:35601", hint="ch_apex-002-25")
+    assert first is again
+
+
+def test_proxy_scopes_script_driven_calls_by_discovered_port(tmp_path, monkeypatch):
+    """`python3 ch_x.py` has no target on argv; the script's URL decides the engagement."""
+    monkeypatch.setattr(config, "SCRIPT_SCAN_ROOTS", (str(tmp_path),))
+    (tmp_path / "ch_APEX-002-25_x4.py").write_text("BASE='http://192.168.87.20:35601'\n")
+    (tmp_path / "ch_APEX-004-25_x2.py").write_text("BASE='http://192.168.87.20:35602'\n")
+    monkeypatch.setattr(config, "CURRENT_GRAPH_PATH", tmp_path / "current.json")
+
+    app = create_app(
+        upstream_transport=Upstream(stdout="flag{AAAA}\n").transport(),
+        graph_path=tmp_path / "graph.json",
+        run_events_path=str(tmp_path / "events.jsonl"),
+        proxy_mode="challenge",
+    )
+    for script in ("ch_APEX-002-25_x4.py", "ch_APEX-004-25_x2.py"):
+        post(app, "/api/command", {"command": f"timeout 90 python3 {tmp_path / script}"})
+
+    store = ScopeStore.load(tmp_path / "graph.json")
+    assert sorted(store.engagements) == [f"{HOST}:35601", f"{HOST}:35602"], store.engagements
+
+
+def test_proxy_splits_same_port_when_the_script_names_another_challenge(tmp_path, monkeypatch):
+    monkeypatch.setattr(config, "SCRIPT_SCAN_ROOTS", (str(tmp_path),))
+    (tmp_path / "ch_APEX-002-25_a.py").write_text("BASE='http://192.168.87.20:35601'\n")
+    (tmp_path / "ch_APEX-004-25_b.py").write_text("BASE='http://192.168.87.20:35601'\n")
+    monkeypatch.setattr(config, "CURRENT_GRAPH_PATH", tmp_path / "current.json")
+
+    app = create_app(
+        upstream_transport=Upstream(stdout="flag{AAAA}\n").transport(),
+        graph_path=tmp_path / "graph.json",
+        run_events_path=str(tmp_path / "events.jsonl"),
+        proxy_mode="challenge",
+    )
+    for script in ("ch_APEX-002-25_a.py", "ch_APEX-004-25_b.py"):
+        post(app, "/api/command", {"command": f"timeout 90 python3 {tmp_path / script}"})
+
+    store = ScopeStore.load(tmp_path / "graph.json")
+    assert sorted(store.engagements) == [f"{HOST}:35601", f"{HOST}:35601#2"], store.engagements

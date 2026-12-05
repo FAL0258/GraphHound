@@ -71,6 +71,7 @@ class Engagement:
     kind: str  # instance | host | manual | legacy | default
     targets: List[str] = field(default_factory=list)
     label: str = ""
+    challenge_hint: Optional[str] = None
     created_at: str = field(default_factory=_utc_now)
     last_seen: str = field(default_factory=_utc_now)
     closed_at: Optional[str] = None
@@ -98,6 +99,7 @@ class Engagement:
             "id": self.id,
             "kind": self.kind,
             "label": self.label,
+            "challenge_hint": self.challenge_hint,
             "targets": list(self.targets),
             "created_at": self.created_at,
             "closed_at": self.closed_at,
@@ -146,6 +148,7 @@ class ScopeStore:
                     kind=str(payload.get("kind", "manual")),
                     targets=list(payload.get("targets", [])),
                     label=str(payload.get("label", "")),
+                    challenge_hint=payload.get("challenge_hint"),
                     created_at=str(payload.get("created_at", _utc_now())),
                     last_seen=str(payload.get("last_seen", payload.get("created_at", _utc_now()))),
                     closed_at=payload.get("closed_at"),
@@ -173,6 +176,7 @@ class ScopeStore:
                     "kind": engagement.kind,
                     "targets": engagement.targets,
                     "label": engagement.label,
+                    "challenge_hint": engagement.challenge_hint,
                     "created_at": engagement.created_at,
                     "last_seen": engagement.last_seen,
                     "closed_at": engagement.closed_at,
@@ -195,7 +199,9 @@ class ScopeStore:
             generation += 1
         return f"{base}#{generation}"
 
-    def _create(self, host: str, port: Optional[int]) -> Engagement:
+    def _create(
+        self, host: str, port: Optional[int], hint: Optional[str] = None
+    ) -> Engagement:
         if self.mode == "host":
             kind: str = "host"
         elif self.mode == "instance":
@@ -225,14 +231,25 @@ class ScopeStore:
             kind=kind,
             targets=targets,
             label=engagement_id,
+            challenge_hint=hint,
             graph=AssetGraph(storage_path=self.storage_path),
         )
         self.engagements[engagement_id] = engagement
         self.active = engagement_id
         return engagement
 
-    def resolve(self, target: Optional[str] = None, explicit: Optional[str] = None) -> Engagement:
-        """Return the engagement a call belongs to, creating it when needed."""
+    def resolve(
+        self,
+        target: Optional[str] = None,
+        explicit: Optional[str] = None,
+        hint: Optional[str] = None,
+    ) -> Engagement:
+        """Return the engagement a call belongs to, creating it when needed.
+
+        ``hint`` is the challenge identifier seen in the command/script name. When it
+        differs from the engagement's own hint, the port was handed to a different
+        challenge and a new generation is started.
+        """
         if explicit:
             engagement = self.engagements.get(explicit)
             if engagement is None:
@@ -253,14 +270,19 @@ class ScopeStore:
             for engagement in self.engagements.values():
                 if engagement.kind == "legacy" or engagement.closed_at:
                     continue
-                if engagement.matches(host, port):
-                    engagement.last_seen = _utc_now()
-                    self.active = engagement.id
-                    return engagement
+                if not engagement.matches(host, port):
+                    continue
+                if hint and engagement.challenge_hint and hint != engagement.challenge_hint:
+                    continue  # same port, different challenge -> new generation
+                if hint and not engagement.challenge_hint:
+                    engagement.challenge_hint = hint
+                engagement.last_seen = _utc_now()
+                self.active = engagement.id
+                return engagement
             if host == config.TARGET_VM_IP and port is None:
                 # Ambiguous shared host without a port: stay where we are.
                 return self.active_engagement()
-            return self._create(host, port)
+            return self._create(host, port, hint)
 
         return self.active_engagement()
 
@@ -286,8 +308,13 @@ class ScopeStore:
         self.active = next(iter(self.engagements))
         return self.engagements[self.active]
 
-    def graph_for(self, target: Optional[str] = None, explicit: Optional[str] = None) -> AssetGraph:
-        return self.resolve(target, explicit).graph
+    def graph_for(
+        self,
+        target: Optional[str] = None,
+        explicit: Optional[str] = None,
+        hint: Optional[str] = None,
+    ) -> AssetGraph:
+        return self.resolve(target, explicit, hint).graph
 
     # -- lifecycle -------------------------------------------------------
 

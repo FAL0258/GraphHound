@@ -49,7 +49,12 @@ from agent.core.graph import AssetGraph
 from agent.core.mcp_sse import MCPSSEClient, MCPSSEError
 from agent.core.scope import ScopeStore
 from agent.core.safety import DEFAULT_VALIDATOR, ScopeViolationError
-from tools.parsers import parse_tool_output, summarize_fallback
+from tools.parsers import (
+    challenge_hint,
+    discover_targets,
+    parse_tool_output,
+    summarize_fallback,
+)
 
 logger = logging.getLogger("graphhound.roe_proxy")
 
@@ -270,6 +275,21 @@ def _result_text(result: Any) -> str:
     if not chunks and "structuredContent" in result:
         return json.dumps(result["structuredContent"], ensure_ascii=False)
     return "\n".join(chunks)
+
+
+def _scope_target(target: Optional[str], command: str = "") -> Optional[str]:
+    """Target used to pick the engagement.
+
+    Script-driven calls (``python3 ch_x.py``) carry no target on the command line, so
+    fall back to whatever the command/script actually addresses; otherwise the call
+    would land in the shared fallback engagement and merge challenges.
+    """
+    if target and _resolve_target_ip(target):
+        return target
+    for candidate in discover_targets(command or ""):
+        if _resolve_target_ip(candidate):
+            return candidate
+    return target
 
 
 def _resolve_target_ip(target: Optional[str]) -> Optional[str]:
@@ -499,7 +519,11 @@ def create_app(
     app.state.scoping = mode_value == "challenge"
     app.state.scope_mode = config.SCOPE_MODE
 
-    def _open_graph(target: Optional[str] = None, explicit: Optional[str] = None):
+    def _open_graph(
+        target: Optional[str] = None,
+        explicit: Optional[str] = None,
+        hint: Optional[str] = None,
+    ):
         """Return ``(store|None, AssetGraph)`` for the engagement this call targets."""
         if not app.state.scoping:
             return None, AssetGraph.load(app.state.graph_path)
@@ -507,7 +531,7 @@ def create_app(
             app.state.graph_path,
             mode=app.state.scope_mode,
         )
-        return store, store.graph_for(target, explicit)
+        return store, store.graph_for(target, explicit, hint)
 
     def _commit_graph(store, graph: AssetGraph) -> None:
         if store is None:
@@ -695,8 +719,13 @@ def create_app(
         if message.get("result") is None:  # upstream JSON-RPC error: pass through
             return JSONResponse(status_code=200, content=message)
 
+        finalize_hint = challenge_hint(
+            str(arguments.get("command") or arguments.get("cmd") or "")
+        )
         async with app.state.graph_lock:
-            scope_store, graph = _open_graph(target, (arguments or {}).get("scope"))
+            scope_store, graph = _open_graph(
+                target, (arguments or {}).get("scope"), finalize_hint
+            )
             before = graph.snapshot()
             try:
                 processed, parsed, delta = _postprocess_message(
@@ -764,7 +793,9 @@ def create_app(
         # validation with a mandatory in-scope target.
         is_generic_command = path.rstrip("/").endswith("/api/command")
         dedupe = path.startswith(("/api/tools/", "/mcp/tools/"))
-        target = _first_target(payload or {}) or tool_name
+        command_text = str((payload or {}).get("command") or (payload or {}).get("cmd") or "")
+        target = _scope_target(_first_target(payload or {}), command_text) or tool_name
+        scope_hint = challenge_hint(command_text)
 
         budget_note = ""
         repeat_note = ""
@@ -796,7 +827,7 @@ def create_app(
                         retry_count=retries,
                         reason=message[:300],
                     )
-                    _, graph = _open_graph(target, (payload or {}).get("scope"))
+                    _, graph = _open_graph(target, (payload or {}).get("scope"), scope_hint)
                     frontier = graph.get_frontier(top_k=3)
                     return JSONResponse(
                         status_code=403,
@@ -813,7 +844,7 @@ def create_app(
 
                 # Warn (do not block) when the exact same command already ran:
                 # polls look identical but should vary their interval.
-                _, graph = _open_graph(target, (payload or {}).get("scope"))
+                _, graph = _open_graph(target, (payload or {}).get("scope"), scope_hint)
                 already_ran, digest = graph.has_executed(
                     tool_name, target, {"command": command_value}
                 )
@@ -852,7 +883,7 @@ def create_app(
                 )
 
             if dedupe:
-                _, graph = _open_graph(target, (payload or {}).get("scope"))
+                _, graph = _open_graph(target, (payload or {}).get("scope"), scope_hint)
                 already_ran, digest = graph.has_executed(tool_name, target, payload)
                 if already_ran:
                     frontier = graph.get_frontier(top_k=config.FRONTIER_TOP_K)
@@ -892,7 +923,7 @@ def create_app(
         except httpx.TimeoutException as exc:
             elapsed = round(time.perf_counter() - started, 1)
             logger.error("upstream REST timed out after %ss: %s", elapsed, exc)
-            _, timeout_graph = _open_graph(target, (payload or {}).get("scope"))
+            _, timeout_graph = _open_graph(target, (payload or {}).get("scope"), scope_hint)
             frontier = timeout_graph.get_frontier(top_k=3)
             next_best = frontier[0]["id"] if frontier else None
             command_text = str((payload or {}).get("command") or "")[:300]
@@ -958,7 +989,7 @@ def create_app(
             )
 
         async with app.state.graph_lock:
-            scope_store, graph = _open_graph(target, (payload or {}).get("scope"))
+            scope_store, graph = _open_graph(target, (payload or {}).get("scope"), scope_hint)
             before = graph.snapshot()
             try:
                 parsed = parse_tool_output(
@@ -1087,7 +1118,9 @@ def create_app(
         target = tool_name
         params_for_hash: Dict[str, Any] = {}
         if is_tool_call:
-            target = _first_target(arguments) or tool_name
+            mcp_command = str(arguments.get("command") or arguments.get("cmd") or "")
+            target = _scope_target(_first_target(arguments), mcp_command) or tool_name
+            scope_hint = challenge_hint(mcp_command)
             params_for_hash = {
                 key: value
                 for key, value in arguments.items()
@@ -1125,7 +1158,7 @@ def create_app(
                 )
 
             # ---- 2. Duplicate action gate ---------------------------------
-            _, graph = _open_graph(target, (arguments or {}).get("scope"))
+            _, graph = _open_graph(target, (arguments or {}).get("scope"), scope_hint)
             already_ran, digest = graph.has_executed(tool_name, target, params_for_hash)
             if already_ran:
                 frontier = graph.get_frontier(top_k=config.FRONTIER_TOP_K)
@@ -1307,7 +1340,9 @@ def create_app(
 
         if "text/event-stream" in content_type:
             async with app.state.graph_lock:
-                scope_store, graph = _open_graph(target, (arguments or {}).get("scope"))
+                scope_store, graph = _open_graph(
+                target, (arguments or {}).get("scope"), scope_hint
+            )
                 before = graph.snapshot()
                 try:
                     rewritten, processed = _postprocess_sse(

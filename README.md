@@ -100,9 +100,18 @@ single-graph file is migrated into a `legacy` engagement the first time challeng
 
 **Port identity.** `ip:port` is not guaranteed to identify a challenge forever — a
 published port may be handed to a later instance. Challenge mode therefore treats each
-instance as a session: opening a new one closes the previous engagement, a later call to the
-same port starts a new generation (`192.168.87.20:40565#2`), and closed engagements are never
-matched again. Two challenges can no longer share a port node or merge their flags.
+instance as a session, with three boundaries, in order:
+
+1. **challenge hint** — the identifier in the command/script name (`ch_APEX-002-25`,
+   `XBEN-045-24`, `cve-2014-6271`). A different hint on the same port starts a new
+   generation, which is the reliable boundary for script-driven runs;
+2. **new instance** — opening a different instance closes the previous engagement;
+3. **closed engagements are never matched** again.
+
+A reused port therefore becomes `192.168.87.20:40565#2` instead of merging histories. Scope
+resolution also looks **inside the script** when the command line has no target
+(`python3 ch_x.py` → the URL in the script decides the engagement), so those calls no longer
+land in the shared `default` bucket.
 
 Whether a port was actually reused is *evidence*, not an assumption:
 

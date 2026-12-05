@@ -1175,23 +1175,88 @@ def ingest_script_hints(
     """
     node_ids: List[str] = []
     scanned = 0
-    roots = tuple(roots if roots is not None else config.SCRIPT_SCAN_ROOTS)
-    max_bytes = int(max_bytes if max_bytes is not None else config.SCRIPT_SCAN_MAX_BYTES)
-    real_roots = [os.path.realpath(root) for root in roots]
     for candidate in _script_paths_from_command(command or ""):
-        real_path = os.path.realpath(candidate)
-        if not any(real_path.startswith(root + os.sep) for root in real_roots):
-            continue
-        try:
-            if not os.path.isfile(real_path) or os.path.getsize(real_path) > max_bytes:
-                continue
-            with open(real_path, "r", encoding="utf-8", errors="ignore") as handle:
-                source = handle.read(max_bytes)
-        except OSError:
+        source = _read_script_source(candidate, roots, max_bytes)
+        if source is None:
             continue
         scanned += 1
         node_ids.extend(ingest_target_hints(graph, source))
     return sorted(set(node_ids)), scanned
+
+
+def _read_script_source(
+    path: str,
+    roots: Optional[Sequence[str]] = None,
+    max_bytes: Optional[int] = None,
+) -> Optional[str]:
+    """Read a script under the approved roots (bounded, read-only), else ``None``."""
+    resolved_roots = tuple(roots if roots is not None else config.SCRIPT_SCAN_ROOTS)
+    limit = int(max_bytes if max_bytes is not None else config.SCRIPT_SCAN_MAX_BYTES)
+    real_path = os.path.realpath(path)
+    real_roots = [os.path.realpath(root) for root in resolved_roots]
+    if not any(real_path.startswith(root + os.sep) for root in real_roots):
+        return None
+    try:
+        if not os.path.isfile(real_path) or os.path.getsize(real_path) > limit:
+            return None
+        with open(real_path, "r", encoding="utf-8", errors="ignore") as handle:
+            return handle.read(limit)
+    except OSError:
+        return None
+
+
+#: Challenge identifiers as they appear in script names / commands.
+_CHALLENGE_HINT_RE = re.compile(
+    r"(ch[_-][A-Za-z0-9]+(?:[-_]\d+)*"
+    r"|xben-\d+(?:-\d+)?"
+    r"|cve-\d{4}-\d+"
+    r"|apex[_-]?\d+(?:-\d+)?)",
+    re.IGNORECASE,
+)
+
+
+def challenge_hint(text: str) -> Optional[str]:
+    """Return a normalised challenge identifier mentioned in a command or script name."""
+    match = _CHALLENGE_HINT_RE.search(text or "")
+    return match.group(1).lower() if match else None
+
+
+def discover_targets(
+    command: str,
+    roots: Optional[Sequence[str]] = None,
+    max_bytes: Optional[int] = None,
+    limit: int = 4,
+) -> List[str]:
+    """In-scope targets mentioned in the command **or its script**, in order.
+
+    Used before the graph is opened: a call like ``python3 ch_x.py`` carries no target
+    on the command line, and without this its discoveries would land in the shared
+    fallback engagement instead of the instance it actually belongs to.
+    """
+    texts = [command or ""]
+    for path in _script_paths_from_command(command or ""):
+        source = _read_script_source(path, roots, max_bytes)
+        if source:
+            texts.append(source)
+
+    found: List[str] = []
+    for text in texts:
+        for pattern in (_URL_HINT_RE, _HOSTPORT_HINT_RE, _IPV4_HINT_RE):
+            for match in pattern.finditer(text):
+                candidate = match.group(0).rstrip(".,;)\'\"")
+                parsed = urlparse(candidate if "://" in candidate else f"//{candidate}")
+                host = parsed.hostname
+                if not host:
+                    continue
+                try:
+                    DEFAULT_VALIDATOR.validate_host(host)
+                except ScopeViolationError:
+                    continue
+                if candidate not in found:
+                    found.append(candidate)
+                if len(found) >= limit:
+                    return found
+    return found
 
 
 def ingest_target_hints(graph: AssetGraph, text: str) -> List[str]:
