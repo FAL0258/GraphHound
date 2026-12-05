@@ -122,6 +122,27 @@ returns `⚠ SURFACE: 192.168.87.20 already has open port(s) …; this call targ
 * once the port is open, probe with `curl -s -m 5 -o /dev/null -w '%{http_code} %{size_download}' <url>`
   — the `-w` summary is parsed into the endpoint's status code.
 
+## 2d. Port state belongs to a scanner (or a URL-printing script)
+
+A Python walk over ports is fine for request-level detail, but the state engine only learns
+port state when the output names it. Either use a scanner for the port sweep:
+
+```bash
+nmap -sV -Pn -T4 -p 45211,37141,43985,36953 <host>
+```
+
+…or print the port together with what you observed:
+
+```python
+print(f"{BASE}/ -> {r.status_code}")    # URL + status  -> endpoint with status_code
+print(f"=== {port}: {r.status_code}")   # port: status  -> port + service + endpoint
+```
+
+A bare `print(port, "ok")` teaches the graph nothing, so the frontier stays empty and the
+next turn re-derives what you already know. Scripts that only build a target as a template
+(`f"http://{host}:{port}"`) are scoped by the challenge id in their filename — keep the
+challenge code in the script name.
+
 ## 3. Bounded scanner invocations
 
 | Goal | Command shape |

@@ -191,6 +191,43 @@ class ScopeStore:
 
     # -- resolution ------------------------------------------------------
 
+    def _find_by_hint(self, hint: Optional[str]) -> Optional[Engagement]:
+        if not hint:
+            return None
+        for engagement in self.engagements.values():
+            if engagement.kind == "legacy" or engagement.closed_at:
+                continue
+            if engagement.challenge_hint == hint:
+                return engagement
+        return None
+
+    def _create_hint(self, hint: str) -> Engagement:
+        """Open an engagement keyed by the challenge identifier alone.
+
+        Needed when a script names the target only as a template (``http://ip:{port}``)
+        with a literal port list: there is no ip:port to key on, but the challenge code
+        still identifies the instance.
+        """
+        previous = self.engagements.get(self.active or "")
+        if (
+            previous is not None
+            and previous.kind in ("instance", "hint")
+            and not previous.closed_at
+        ):
+            previous.closed_at = _utc_now()
+        engagement_id = self._next_id(hint)
+        engagement = Engagement(
+            id=engagement_id,
+            kind="hint",
+            targets=[],
+            label=hint,
+            challenge_hint=hint,
+            graph=AssetGraph(storage_path=self.storage_path),
+        )
+        self.engagements[engagement_id] = engagement
+        self.active = engagement_id
+        return engagement
+
     def _next_id(self, base: str) -> str:
         """Return ``base`` or ``base#N`` so a reused port starts a fresh generation."""
         if base not in self.engagements:
@@ -218,9 +255,8 @@ class ScopeStore:
         # the same port then starts a new generation instead of merging histories.
         previous = self.engagements.get(self.active or "")
         if (
-            kind == "instance"
-            and previous is not None
-            and previous.kind == "instance"
+            previous is not None
+            and previous.kind in ("instance", "hint")
             and not previous.closed_at
         ):
             previous.closed_at = _utc_now()
@@ -265,6 +301,17 @@ class ScopeStore:
             self.active = engagement.id
             return engagement
 
+        match = self._find_by_hint(hint)
+        if match is not None:
+            parts = _target_parts(target)
+            if parts is not None:
+                host, port = parts
+                if port is not None and f"{host}:{port}" not in match.targets:
+                    match.targets.append(f"{host}:{port}")
+            match.last_seen = _utc_now()
+            self.active = match.id
+            return match
+
         parts = _target_parts(target)
         if parts is not None:
             host, port = parts
@@ -280,11 +327,15 @@ class ScopeStore:
                 engagement.last_seen = _utc_now()
                 self.active = engagement.id
                 return engagement
-            if host == config.TARGET_VM_IP and port is None:
-                # Ambiguous shared host without a port: stay where we are.
+            if port is None:
+                # No port to key on: fall back to the challenge id when we have one.
+                if hint:
+                    return self._create_hint(hint)
                 return self.active_engagement()
             return self._create(host, port, hint)
 
+        if hint:
+            return self._create_hint(hint)
         return self.active_engagement()
 
     def active_engagement(self) -> Engagement:

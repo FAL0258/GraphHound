@@ -1386,6 +1386,10 @@ _GENERIC_PORT_PATTERNS = (
 _GENERIC_STATUS_LINE_RE = re.compile(
     r"(?im)^\s*(?:STATUS|HTTP[ _]?STATUS|HTTP[ _]?CODE|RESPONSE[ _]?CODE)\s*[:=]\s*(?P<status>\d{3})\b"
 )
+#: "<port>: <status>" rows printed by ad-hoc port walks (=== 45211: 200).
+_GENERIC_PORT_STATUS_RE = re.compile(
+    r"(?im)^\s*=*\s*(?:port\s*)?(?P<port>\d{2,5})\s*:\s*(?P<status>\d{3})\b"
+)
 _GENERIC_STATUS_TAIL_RE = re.compile(
     r"^[^\n\d]{0,24}?\b(?P<status>200|201|204|301|302|307|400|401|403|404|405|500|502|503)\b"
 )
@@ -1472,6 +1476,28 @@ def parse_generic_output(
             )
         except ScopeViolationError:
             continue
+
+    # Port walks: "=== 45211: 200" -> Port + web Service + Endpoint with the status.
+    if host:
+        for match in _GENERIC_PORT_STATUS_RE.finditer(text):
+            port = int(match.group("port"))
+            status = int(match.group("status"))
+            if not 1 <= port <= 65535 or port in seen_ports:
+                continue
+            seen_ports.add(port)
+            try:
+                port_id = graph.add_port(ip=host, port=port, proto="tcp", service="http")
+                graph.add_webapp(ip=host, port=port, scheme="http")
+                endpoint_id = graph.add_endpoint(
+                    webapp_url=f"http://{host}:{port}",
+                    path="/",
+                    status_code=status,
+                    source_tool="generic",
+                )
+            except ScopeViolationError:
+                continue
+            ports_added.append(port_id)
+            endpoints_added.append(endpoint_id)
 
     # Scripts commonly print "STATUS: 200" and the body separately from the URL
     # (which lives in the script). Bind it when exactly one endpoint is implied.

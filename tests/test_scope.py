@@ -435,3 +435,55 @@ def test_proxy_splits_same_port_when_the_script_names_another_challenge(tmp_path
 
     store = ScopeStore.load(tmp_path / "graph.json")
     assert sorted(store.engagements) == [f"{HOST}:35601", f"{HOST}:35601#2"], store.engagements
+
+
+def test_hint_only_calls_get_their_own_engagement(tmp_path):
+    """Scripts whose target is an f-string still carry the challenge id in their name."""
+    store = ScopeStore(tmp_path / "g.json")
+    engagement = store.resolve("192.168.87.20", hint="ch_apex-008-25")
+    assert engagement.id == "ch_apex-008-25"
+    assert engagement.kind == "hint"
+
+    joined = store.resolve("192.168.87.20:45211", hint="ch_apex-008-25")
+    assert joined is engagement
+    assert "192.168.87.20:45211" in joined.targets
+
+    other = store.resolve("192.168.87.20", hint="ch_apex-009-25")
+    assert other.id == "ch_apex-009-25"
+    assert store.engagements["ch_apex-008-25"].closed_at  # previous instance retired
+
+
+def test_proxy_learns_ports_from_a_python_port_walk(tmp_path, monkeypatch):
+    monkeypatch.setattr(config, "SCRIPT_SCAN_ROOTS", (str(tmp_path),))
+    monkeypatch.setattr(config, "CURRENT_GRAPH_PATH", tmp_path / "current.json")
+    script = tmp_path / "ch_APEX-008-25_x.py"
+    script.write_text(
+        "import requests\n"
+        "for port in [45211, 37141]:\n"
+        "    BASE = f'http://192.168.87.20:{port}'\n"
+        "    print(f'=== {port}: 200')\n"
+    )
+    stdout = "=== 45211: 200\n=== 37141: 403\n"
+    app = create_app(
+        upstream_transport=Upstream(stdout=stdout).transport(),
+        graph_path=tmp_path / "graph.json",
+        run_events_path=str(tmp_path / "events.jsonl"),
+        proxy_mode="challenge",
+    )
+    post(app, "/api/command", {"command": f"timeout 60 python3 {script}"})
+
+    store = ScopeStore.load(tmp_path / "graph.json")
+    assert list(store.engagements) == ["ch_apex-008-25"], store.engagements
+    graph = store.engagements["ch_apex-008-25"].graph
+    ports = {
+        data.get("port")
+        for _, data in graph.graph.nodes(data=True)
+        if data.get("node_type") == "Port"
+    }
+    assert {45211, 37141} <= ports
+    statuses = {
+        data.get("url"): data.get("status_code")
+        for _, data in graph.graph.nodes(data=True)
+        if data.get("node_type") == "Endpoint" and data.get("path") == "/"
+    }
+    assert statuses.get("http://192.168.87.20:45211/") == 200

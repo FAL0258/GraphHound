@@ -111,7 +111,10 @@ instance as a session, with three boundaries, in order:
 A reused port therefore becomes `192.168.87.20:40565#2` instead of merging histories. Scope
 resolution also looks **inside the script** when the command line has no target
 (`python3 ch_x.py` → the URL in the script decides the engagement), so those calls no longer
-land in the shared `default` bucket.
+land in the shared `default` bucket. When a script only builds its target as a template
+(`f"http://{host}:{port}"` plus a literal port list), the engagement is keyed by the
+challenge id taken from the script/command name (`ch_APEX-008-25`), and later `ip:port` calls
+carrying the same id join it.
 
 Whether a port was actually reused is *evidence*, not an assumption:
 
