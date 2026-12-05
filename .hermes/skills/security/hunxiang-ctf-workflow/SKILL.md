@@ -175,6 +175,11 @@ Rules:
 - Advertised target refuses connections while platform state says running, after a small
   number of short checks → classify as environment fault, release the instance, report,
   and move on rather than polling out the budget.
+- Multi-service chains that depend on an admin bot: probe the bot service's /health
+  EARLY (before building the exploit chain) — a browser-launch failure (500 with a
+  chrome-crash message) means the visit can never happen and the chain is unwinnable;
+  classify as environment fault, release, and move on instead of burning budget on
+  payloads that will never render.
 - Repeated guard refusals for the same command → stop and report the conflict instead of
   looping.
 - Context compaction → reload this skill's standing rules and re-read state before the
