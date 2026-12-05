@@ -151,11 +151,13 @@ def graph_attribution(path: Path) -> List[Dict[str, Any]]:
     rows: List[Dict[str, Any]] = []
     if isinstance(raw, dict) and "engagements" in raw:
         store = ScopeStore.load(path)
-        engagements = [(eid, eng.graph) for eid, eng in store.engagements.items()]
+        engagements = [
+            (eid, eng.graph, eng.challenge_hint) for eid, eng in store.engagements.items()
+        ]
     else:
-        engagements = [("single", AssetGraph.load(path))]
+        engagements = [("single", AssetGraph.load(path), None)]
 
-    for engagement_id, graph in engagements:
+    for engagement_id, graph, hint in engagements:
         for node_id, data in graph.graph.nodes(data=True):
             if data.get("artifact_type") != "flag":
                 continue
@@ -164,6 +166,7 @@ def graph_attribution(path: Path) -> List[Dict[str, Any]]:
             rows.append(
                 {
                     "engagement": engagement_id,
+                    "hint": hint,
                     "flag": str(data.get("evidence") or ""),
                     "port": _port_of(graph.graph, parent),
                     "parent": parent,
@@ -228,6 +231,12 @@ def graph_verdict(rows: List[Dict[str, Any]]) -> List[str]:
     if missing:
         findings.append(
             f"UNATTRIBUTED: {len(missing)} flag(s) could not be traced to a port via edges"
+        )
+    default_rows = [row for row in rows if row["engagement"] == "default"]
+    if default_rows:
+        findings.append(
+            "FALLBACK-SCOPE: flag(s) landed in 'default' - the call had no discoverable "
+            "target (script-only command). Upgrade the proxy so it reads the script for one"
         )
     return findings
 
@@ -299,6 +308,7 @@ def main() -> int:
         for row in graph_rows:
             print(
                 f"  {row['ts'] or '-':<8} {row['engagement']:<24} "
+                f"hint={str(row.get('hint') or '-'):<16} "
                 f"port={str(row['port'] or '-'):<6} {row['flag']}  <- {row['command']}"
             )
     if flags:
