@@ -98,11 +98,23 @@ or resets a scope:
 `GRAPHOUND_SCOPE_MODE=instance|host` forces one shape if a range does not fit the rule; a v2
 single-graph file is migrated into a `legacy` engagement the first time challenge mode runs.
 
-**Port reuse.** HunXiang recycles published ports, so `ip:port` alone cannot identify a
-challenge forever. Challenge mode works one instance at a time: opening a new instance
-engagement closes the previous one, and a later call to the same port starts a new
-generation (`192.168.87.20:40565#2`). Closed engagements are never matched again, so two
-challenges can no longer share a port node or merge their flags. Each flag finding also
+**Port identity.** `ip:port` is not guaranteed to identify a challenge forever — a
+published port may be handed to a later instance. Challenge mode therefore treats each
+instance as a session: opening a new one closes the previous engagement, a later call to the
+same port starts a new generation (`192.168.87.20:40565#2`), and closed engagements are never
+matched again. Two challenges can no longer share a port node or merge their flags.
+
+Whether a port was actually reused is *evidence*, not an assumption:
+
+```bash
+python script/verify_port_reuse.py                 # port → challenge hints, flags with timestamps
+```
+
+It prints `REUSE-EVIDENCE` when one port appears under two different challenge identifiers
+(read from script names/targets), `NO-EVIDENCE` when every port maps to one, and
+`INCONCLUSIVE` when commands carry no identifier. Run it before concluding that a merged
+graph came from reuse — the two other explanations are a proxy running in `engagement` mode
+(one graph by design) and a flag-shaped string that is not the challenge's flag. Each flag finding also
 records the command that produced it (`command`) and its `created_at`, both visible in the
 viewer's details panel; `script/trace_challenge.py --port <port>` lists captured flags with
 timestamps so two sessions on one port are obvious.
