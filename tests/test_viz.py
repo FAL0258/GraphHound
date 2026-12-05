@@ -162,7 +162,7 @@ def test_type_filters_default_to_hiding_executions(tmp_path):
     assert "DEFAULT_HIDDEN = ['Execution']" in html
     assert "localStorage" in html and "graphhound.hiddenTypes" in html
     assert "function toggleType" in html
-    assert "function applyFilters" in html and "function relayout" in html
+    assert "function applyFilters" in html and "function layoutAll" in html
     # edges follow node visibility; counters show visible/total
     assert "edge.source().visible() && edge.target().visible()" in html
     assert "`${shown}/${total}`" in html
@@ -294,3 +294,34 @@ def test_static_export_hides_the_source_tabs(tmp_path):
     # markup exists but the JS only reveals tabs when LIVE
     assert 'id="source-tabs"' in html
     assert "LIVE && tabButtons.length" in html
+
+
+def test_live_view_has_pause_and_relayout_controls(tmp_path):
+    html = render_html(build_payload(seed(tmp_path)), live=True)
+    assert 'id="live-toggle"' in html
+    assert 'id="relayout"' in html
+    assert "liveActions.hidden = false" in html          # only shown when live
+    assert "if (!LIVE || paused) return" in html         # refresh is suspendable
+    assert "paused ? 'resume' : 'pause'" in html
+    assert "paused (view frozen)" in html
+
+
+def test_refresh_preserves_positions_and_viewport(tmp_path):
+    html = render_html(build_payload(seed(tmp_path)), live=True)
+    # incremental diff rather than a full wipe
+    assert "cy.elements().remove()" not in html
+    assert "const preserve" in html
+    assert "function placeNewNode" in html
+    assert "cy.zoom(viewport.zoom)" in html and "cy.pan(viewport.pan)" in html
+    # a deliberate re-layout is still available
+    assert "function layoutAll" in html
+    # filters no longer re-layout implicitly
+    assert "function toggleType" in html
+    assert "relayout();" not in html
+
+
+def test_static_export_keeps_controls_hidden(tmp_path):
+    html = render_html(build_payload(seed(tmp_path)), live=False)
+    assert 'id="live-toggle"' in html          # markup present
+    assert 'class="live-actions" id="live-actions" hidden' in html
+    assert "liveActions.hidden = false" in html  # but only revealed when LIVE

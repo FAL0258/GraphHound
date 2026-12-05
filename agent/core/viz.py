@@ -212,6 +212,12 @@ HTML_TEMPLATE = """<!doctype html>
   #status.static { color:#9ca3af; }
   #status.live { color:#34d399; }
   #status.stale { color:#fbbf24; }
+  .live-actions { display:flex; gap:4px; }
+  .live-actions button { background:#111827; border:1px solid #1f2937; color:#9ca3af;
+                         border-radius:6px; font:inherit; font-size:11px; padding:3px 8px;
+                         cursor:pointer; }
+  .live-actions button:hover { color:#22d3ee; border-color:#22d3ee; }
+  .live-actions button.active { background:#0e7490; color:#e5e7eb; border-color:#0e7490; }
   #source-tabs { display:flex; gap:2px; border:1px solid #1f2937; border-radius:6px;
                  padding:2px; }
   #source-tabs button { background:transparent; border:0; color:#9ca3af; cursor:pointer;
@@ -280,6 +286,10 @@ HTML_TEMPLATE = """<!doctype html>
   <span class="pill">edges <b id="e-count">0</b></span>
   <span class="pill" id="source-pill" title=""></span>
   <span class="pill" id="status"></span>
+  <div class="live-actions" id="live-actions" hidden>
+    <button type="button" id="live-toggle" title="pause / resume auto-refresh">pause</button>
+    <button type="button" id="relayout" title="re-run the automatic layout">re-layout</button>
+  </div>
   <div id="source-tabs" hidden>
     <button type="button" data-source="log">log</button>
     <button type="button" data-source="current">current</button>
@@ -425,10 +435,6 @@ function applyFilters() {
     shown === total ? String(total) : `${shown}/${total}`;
 }
 
-function relayout() {
-  cy.elements(':visible').layout(LAYOUT).run();
-}
-
 const scopePicker = document.getElementById('scope-picker');
 
 function populateScopes(payload) {
@@ -460,7 +466,6 @@ function populateScopes(payload) {
 scopePicker.addEventListener('change', () => {
   currentScope = scopePicker.value;
   applyFilters();
-  relayout();
 });
 
 function toggleType(type) {
@@ -469,7 +474,6 @@ function toggleType(type) {
   persistHidden();
   syncLegend();
   applyFilters();
-  relayout();
 }
 
 const relList = document.getElementById('rel-list');
@@ -593,7 +597,6 @@ function focusNode(id, record) {
     persistHidden();
     syncLegend();
     applyFilters();
-    relayout();
   }
   if (record && selectedId && selectedId !== id) pushHistory(selectedId);
   cy.elements().unselect();
@@ -626,10 +629,48 @@ document.addEventListener('keydown', (event) => {
   }
 });
 
-function render(payload) {
-  const keep = selectedId;
-  cy.elements().remove();
-  cy.add(payload.elements);
+function layoutAll(fit) {
+  cy.elements(':visible').layout({ ...LAYOUT, fit }).run();
+}
+
+function placeNewNode(node) {
+  const neighbours = node.neighborhood('node');
+  if (neighbours.length) {
+    const anchor = neighbours[0].position();
+    node.position({ x: anchor.x + 40, y: anchor.y + 45 });
+  } else {
+    node.position({ x: cy.width() / 2, y: cy.height() / 2 });
+  }
+}
+
+function render(payload, options) {
+  const opts = options || {};
+  const firstRender = cy.nodes().length === 0;
+  const preserve = !firstRender && opts.preserve !== false;
+
+  const viewport = preserve ? { zoom: cy.zoom(), pan: { ...cy.pan() } } : null;
+  const positions = preserve
+    ? new Map(cy.nodes().map((node) => [node.id(), { ...node.position() }]))
+    : null;
+
+  // Incremental diff: remove gone elements, add new ones, update the rest in place.
+  const incomingNodes = new Map(payload.elements.nodes.map((n) => [n.data.id, n]));
+  const incomingEdges = new Map(payload.elements.edges.map((e) => [e.data.id, e]));
+  cy.nodes().forEach((node) => { if (!incomingNodes.has(node.id())) node.remove(); });
+  cy.edges().forEach((edge) => { if (!incomingEdges.has(edge.id)) edge.remove(); });
+
+  const addedNodes = [];
+  incomingNodes.forEach((element, id) => {
+    const existing = cy.getElementById(id);
+    if (existing.length) existing.data(element.data);
+    else addedNodes.push(cy.add(element));
+  });
+  incomingEdges.forEach((element, id) => {
+    const existing = cy.getElementById(id);
+    if (existing.length) existing.data(element.data);
+    else cy.add(element);
+  });
+
   const counts = {};
   payload.elements.nodes.forEach((node) => {
     counts[node.data.type] = (counts[node.data.type] || 0) + 1;
@@ -637,8 +678,23 @@ function render(payload) {
   populateScopes(payload);
   buildLegend(counts, payload.legend);
   applyFilters();
-  relayout();
   document.getElementById('e-count').textContent = payload.counts.edges;
+
+  if (!preserve) {
+    layoutAll(true);
+  } else {
+    positions.forEach((position, id) => {
+      const element = cy.getElementById(id);
+      if (element.length) element.position(position);
+    });
+    addedNodes.forEach(placeNewNode);
+    if (viewport) {
+      cy.zoom(viewport.zoom);
+      cy.pan(viewport.pan);
+    }
+  }
+
+  const keep = selectedId;
   const restored = keep ? cy.$id(keep) : null;
   if (restored && restored.length) {
     restored.select();
@@ -673,7 +729,6 @@ document.getElementById('types-all').addEventListener('click', () => {
   persistHidden();
   syncLegend();
   applyFilters();
-  relayout();
 });
 
 document.getElementById('types-surface').addEventListener('click', () => {
@@ -681,7 +736,6 @@ document.getElementById('types-surface').addEventListener('click', () => {
   persistHidden();
   syncLegend();
   applyFilters();
-  relayout();
 });
 
 render(EMBEDDED);
@@ -708,8 +762,13 @@ function markTabs() {
   });
 }
 
+let paused = false;
+const liveActions = document.getElementById('live-actions');
+const liveToggle = document.getElementById('live-toggle');
+const relayoutBtn = document.getElementById('relayout');
+
 async function refresh() {
-  if (!LIVE) return;
+  if (!LIVE || paused) return;
   try {
     const response = await fetch('graph.json?source=' + encodeURIComponent(currentSource),
                                  { cache: 'no-store' });
@@ -743,6 +802,18 @@ if (LIVE && tabButtons.length) {
 }
 
 if (LIVE) {
+  if (liveActions) liveActions.hidden = false;
+  if (liveToggle) {
+    liveToggle.addEventListener('click', () => {
+      paused = !paused;
+      liveToggle.textContent = paused ? 'resume' : 'pause';
+      liveToggle.classList.toggle('active', paused);
+      statusEl.textContent = paused ? 'paused (view frozen)' : 'fetching…';
+      statusEl.className = paused ? 'stale' : '';
+      if (!paused) refresh();
+    });
+  }
+  if (relayoutBtn) relayoutBtn.addEventListener('click', () => layoutAll(true));
   statusEl.textContent = 'fetching…';
   statusEl.className = '';
   refresh();                 // don't wait POLL_MS for the first fetch

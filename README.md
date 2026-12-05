@@ -321,6 +321,16 @@ In `--serve` mode the header also shows **`log` / `current` tabs**: switching a 
 challenge and the whole history while a run is in progress. The tabs are hidden in static
 exports (the file is a snapshot of one source).
 
+Live refreshes no longer disturb an inspection in progress:
+
+* **`pause` / `resume`** freezes the view (`paused (view frozen)` in the status pill); polling
+  continues to be skipped until you resume, and resuming fetches immediately.
+* updates are **incremental**: nodes/edges are diffed, existing nodes keep their positions,
+  the zoom/pan viewport is restored, and only *new* nodes are placed (next to a neighbour, or
+  centre). The automatic layout runs on the first render and when you press **`re-layout`**.
+* filtering a legend type or switching scope no longer re-lays out the graph; use
+  `re-layout` when you want the tidy arrangement back.
+
 ```bash
 # snapshot after a run, or per turn to keep an epoch trail
 python -m agent.core.viz --out runs/epoch1/graph.html
