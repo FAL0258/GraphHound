@@ -30,6 +30,7 @@ from urllib.parse import urlparse
 import networkx as nx
 
 from agent.core import config
+from agent.core.urls import looks_like_template, safe_port
 
 # ---------------------------------------------------------------------------
 # Schema
@@ -467,12 +468,14 @@ class AssetGraph:
         parameters: Optional[Sequence[str]] = None,
     ) -> str:
         """Create/update an ``Endpoint`` under its web ``Service``."""
+        if looks_like_template(str(webapp_url)):
+            raise ValueError(f"templated URL is not a concrete endpoint: {webapp_url!r}")
         parsed = urlparse(str(webapp_url))
         clean_base = f"{parsed.scheme}://{parsed.netloc}".rstrip("/")
         service_id = self._find_service_by_url(clean_base)
         if service_id is None:
             host = parsed.hostname or ""
-            port = parsed.port or (443 if parsed.scheme == "https" else 80)
+            port = safe_port(parsed) or (443 if parsed.scheme == "https" else 80)
             service_id = self.add_webapp(ip=host, port=port, scheme=parsed.scheme or "http")
 
         norm_path = "/" + str(path).lstrip("/")

@@ -38,6 +38,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from agent.core import config
 from agent.core.graph import AssetGraph, atomic_write_json
+from agent.core.urls import looks_like_template, safe_port
 
 
 def _utc_now() -> str:
@@ -45,9 +46,9 @@ def _utc_now() -> str:
 
 
 def _target_parts(target: Optional[str]) -> Optional[Tuple[str, Optional[int]]]:
-    """Return ``(ip, port)`` for an IP-literal target; hostnames are not scope keys."""
+    """Return ``(ip, port)`` for an IP-literal target; hostnames/templates are ignored."""
     text = str(target or "").strip()
-    if not text:
+    if not text or looks_like_template(text):
         return None
     candidate = text if "://" in text else f"//{text}"
     from urllib.parse import urlparse
@@ -60,7 +61,7 @@ def _target_parts(target: Optional[str]) -> Optional[Tuple[str, Optional[int]]]:
         ipaddress.ip_address(host)
     except ValueError:
         return None
-    return host, parsed.port
+    return host, safe_port(parsed)
 
 
 @dataclass

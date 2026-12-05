@@ -12,6 +12,7 @@ from urllib.parse import urljoin, urlparse
 from agent.core import config
 from agent.core.graph import AssetGraph, ScanStatus
 from agent.core.safety import DEFAULT_VALIDATOR, ScopeViolationError
+from agent.core.urls import looks_like_template, safe_port
 
 # HTTP-like service names emitted by Nmap service probes
 HTTP_SERVICE_TOKENS = ("http", "ssl/http", "https", "http-alt", "http-proxy", "werkzeug", "uvicorn", "nginx", "apache")
@@ -221,7 +222,7 @@ def parse_ffuf_json(raw_json: str, base_webapp_url: str, graph: AssetGraph) -> D
 
     parsed_base = urlparse(base_webapp_url)
     host_ip = parsed_base.hostname or "127.0.0.1"
-    port = parsed_base.port or (443 if parsed_base.scheme == "https" else 80)
+    port = safe_port(parsed_base) or (443 if parsed_base.scheme == "https" else 80)
     scheme = parsed_base.scheme or "http"
 
     for entry in results:
@@ -366,7 +367,7 @@ def parse_gobuster_text(raw_text: str, base_webapp_url: str, graph: AssetGraph) 
 
     parsed_base = urlparse(base_webapp_url)
     host_ip = parsed_base.hostname or ""
-    port = parsed_base.port or (443 if parsed_base.scheme == "https" else 80)
+    port = safe_port(parsed_base) or (443 if parsed_base.scheme == "https" else 80)
     scheme = parsed_base.scheme or "http"
 
     vhost_spans = [match.span() for match in _GOBUSTER_VHOST_RE.finditer(text)]
@@ -432,7 +433,7 @@ def parse_http_response(
     parsed = urlparse(url)
     scheme = parsed.scheme or "http"
     host = parsed.hostname or "127.0.0.1"
-    port = parsed.port or (443 if scheme == "https" else 80)
+    port = safe_port(parsed) or (443 if scheme == "https" else 80)
     path = parsed.path or "/"
     base_url = f"{scheme}://{parsed.netloc}"
 
@@ -734,7 +735,7 @@ def parse_curl_output(
                 try:
                     service_id = graph.add_webapp(
                         ip=target_ip_hint or parsed.hostname,
-                        port=parsed.port or (443 if parsed.scheme == "https" else 80),
+                        port=safe_port(parsed) or (443 if parsed.scheme == "https" else 80),
                         scheme=parsed.scheme or "http",
                         vhost=parsed.hostname if INTERNAL_FQDN_REGEX.fullmatch(parsed.hostname) else None,
                     )
@@ -776,7 +777,7 @@ def parse_curl_output(
         host = parsed.hostname or ""
         if not host:
             continue
-        port = parsed.port or (443 if scheme == "https" else 80)
+        port = safe_port(parsed) or (443 if scheme == "https" else 80)
         base_url = f"{scheme}://{parsed.netloc}"
         headers = block["headers"]
         body = "\n".join(block["body"])
@@ -889,7 +890,7 @@ def parse_httpx_output(raw_text: str, graph: AssetGraph) -> Dict[str, Any]:
             DEFAULT_VALIDATOR.validate_host(parsed.hostname)
         except ScopeViolationError:
             continue  # documentation links, WAN hosts, localhost, ...
-        port = parsed.port or (443 if parsed.scheme == "https" else 80)
+        port = safe_port(parsed) or (443 if parsed.scheme == "https" else 80)
         is_fqdn = bool(INTERNAL_FQDN_REGEX.fullmatch(parsed.hostname))
         try:
             service_id = graph.add_webapp(
@@ -940,7 +941,7 @@ def parse_whatweb_output(raw_text: str, graph: AssetGraph) -> Dict[str, Any]:
             DEFAULT_VALIDATOR.validate_host(parsed.hostname)
         except ScopeViolationError:
             continue  # documentation links, WAN hosts, localhost, ...
-        port = parsed.port or (443 if parsed.scheme == "https" else 80)
+        port = safe_port(parsed) or (443 if parsed.scheme == "https" else 80)
         tech = [
             plugin.split("[")[0].strip()
             for plugin in plugins.split(",")
@@ -1244,6 +1245,8 @@ def discover_targets(
         for pattern in (_URL_HINT_RE, _HOSTPORT_HINT_RE, _IPV4_HINT_RE):
             for match in pattern.finditer(text):
                 candidate = match.group(0).rstrip(".,;)\'\"")
+                if looks_like_template(candidate):
+                    continue
                 parsed = urlparse(candidate if "://" in candidate else f"//{candidate}")
                 host = parsed.hostname
                 if not host:
@@ -1274,7 +1277,7 @@ def ingest_target_hints(graph: AssetGraph, text: str) -> List[str]:
 
     for raw_url in _URL_HINT_RE.findall(text)[:_MAX_HINTS]:
         url = raw_url.rstrip(".,;)")
-        if url in seen:
+        if url in seen or looks_like_template(url):
             continue
         seen.add(url)
         parsed = urlparse(url)
@@ -1284,7 +1287,7 @@ def ingest_target_hints(graph: AssetGraph, text: str) -> List[str]:
             DEFAULT_VALIDATOR.validate_host(parsed.hostname)
         except ScopeViolationError:
             continue  # documentation links, WAN hosts, localhost, ...
-        port = parsed.port or (443 if parsed.scheme == "https" else 80)
+        port = safe_port(parsed) or (443 if parsed.scheme == "https" else 80)
         # ffuf/dirb templates (``/FUZZ``) are not real paths: keep the service root.
         hinted_path = parsed.path or "/"
         if any(token in hinted_path.upper() for token in ("FUZZ", "{", "}")):
@@ -1303,7 +1306,7 @@ def ingest_target_hints(graph: AssetGraph, text: str) -> List[str]:
         touched.extend([service_id, endpoint_id])
 
     for raw_hostport in _HOSTPORT_HINT_RE.findall(text):
-        if raw_hostport in seen:
+        if raw_hostport in seen or looks_like_template(raw_hostport):
             continue
         seen.add(raw_hostport)
         host, _, port_text = raw_hostport.partition(":")
@@ -1441,6 +1444,8 @@ def parse_generic_output(
 
     for match in _URL_HINT_RE.finditer(text):
         url = match.group(0).rstrip(".,;)\'\"")
+        if looks_like_template(url):
+            continue
         parsed = urlparse(url)
         if not parsed.hostname:
             continue
@@ -1462,7 +1467,7 @@ def parse_generic_output(
             )
             graph.add_webapp(
                 ip=parsed.hostname,
-                port=parsed.port or (443 if parsed.scheme == "https" else 80),
+                port=safe_port(parsed) or (443 if parsed.scheme == "https" else 80),
                 scheme=parsed.scheme or "http",
             )
         except ScopeViolationError:

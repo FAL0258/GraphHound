@@ -48,6 +48,7 @@ from agent.core.budget import audit_command
 from agent.core.graph import AssetGraph
 from agent.core.mcp_sse import MCPSSEClient, MCPSSEError
 from agent.core.scope import ScopeStore
+from agent.core.urls import looks_like_template, safe_port
 from agent.core.safety import DEFAULT_VALIDATOR, ScopeViolationError
 from tools.parsers import (
     challenge_hint,
@@ -297,6 +298,8 @@ def _resolve_target_ip(target: Optional[str]) -> Optional[str]:
     text = str(target or "").strip()
     if not text:
         return None
+    if looks_like_template(text):
+        return None
     parsed = urlparse(text if "://" in text else f"//{text}")
     host = parsed.hostname
     if not host:
@@ -335,7 +338,7 @@ def _surface_note(graph: AssetGraph, target: Optional[str], command: str = "") -
     if services:
         note += f" ({', '.join(services[:3])})"
     parsed = urlparse(str(target) if "://" in str(target) else f"//{target}")
-    target_port = parsed.port
+    target_port = safe_port(parsed)
     if target_port is None and command:
         hint = _PORT_HINT_RE.search(command)
         if hint:

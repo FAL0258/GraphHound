@@ -28,6 +28,7 @@ from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Seque
 from urllib.parse import urlparse
 
 from agent.core import config
+from agent.core.urls import safe_port
 
 # ---------------------------------------------------------------------------
 # Error types
@@ -322,8 +323,8 @@ def normalize_host(value: str) -> str:
         host = host[1 : host.index("]")]
     elif host.count(":") == 1:
         candidate, _, port = host.partition(":")
-        if port.isdigit():
-            host = candidate
+        if port.isdigit() or port.startswith(("{", "$", "<")):
+            host = candidate  # real port, or an unresolved placeholder like {port}
     return host
 
 
@@ -468,7 +469,7 @@ class ScopeValidator:
         if text.startswith(_URL_PREFIXES):
             self.validate_url(text)
             parsed = urlparse(text)
-            return normalize_host(parsed.hostname or ""), parsed.port
+            return normalize_host(parsed.hostname or ""), safe_port(parsed)
 
         match = _HOST_PORT_RE.match(text)
         if match and not _IPV4_RE.match(text):
@@ -513,8 +514,9 @@ class ScopeValidator:
         if not parsed.hostname:
             raise ScopeViolationError(f"RoE rejection: malformed URL missing host: {url!r}")
         self.validate_host(parsed.hostname)
-        if parsed.port is not None:
-            self.validate_port(parsed.port, parsed.hostname)
+        port = safe_port(parsed)
+        if port is not None:
+            self.validate_port(port, parsed.hostname)
         return str(url).strip()
 
     # -- HTTP ------------------------------------------------------------
