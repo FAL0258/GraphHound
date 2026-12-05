@@ -34,9 +34,14 @@ GRAPH = Path(__file__).resolve().parents[1] / "data" / "asset_graph.json"
 PORT_RE = re.compile(r"(?::|-p[ =]|port[ =:\"']+)(\d{4,5})\b")
 #: Challenge identifiers as they appear in commands/scripts: ch_084, XBEN-045-24,
 #: cve-2014-6271, apex015 ...
-# no trailing \b: identifiers are embedded in script names (ch_084_token.py)
+# no trailing \b: identifiers are embedded in script names (ch_084_token.py,
+# ch_APEX-002-25_x4.py)
 CHALLENGE_RE = re.compile(
-    r"\b(ch_\d+|xben-\d+(?:-\d+)?|cve-\d{4}-\d+|apex\d*|challenge[-_]?\w+)",
+    r"(ch[_-][A-Za-z0-9]+(?:[-_]\d+)*"
+    r"|xben-\d+(?:-\d+)?"
+    r"|cve-\d{4}-\d+"
+    r"|apex[_-]?\d+(?:-\d+)?"
+    r"|challenge[-_]?\w+)",
     re.IGNORECASE,
 )
 
@@ -68,7 +73,9 @@ def port_challenge_map(events: List[Dict[str, Any]]) -> Dict[str, Dict[str, Any]
     for event in events:
         if event.get("event") != "ingest":
             continue
-        text = " ".join(str(event.get(key) or "") for key in ("target", "command"))
+        text = " ".join(
+            str(event.get(key) or "") for key in ("target", "command")
+        ) + " " + " ".join(str(item) for item in (event.get("targets") or []))
         found_ports: Set[str] = set(PORT_RE.findall(text))
         hints = {match.group(1).lower() for match in CHALLENGE_RE.finditer(text)}
         for port in found_ports:
@@ -98,6 +105,75 @@ def flag_map(events: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     return rows
 
 
+def _port_of(graph, node_id: Optional[str], seen: Optional[set] = None) -> Optional[int]:
+    """Walk up from a finding to the port it belongs to (bounded)."""
+    if not node_id:
+        return None
+    seen = seen or set()
+    if node_id in seen:
+        return None
+    seen.add(node_id)
+    data = graph.nodes.get(node_id, {})
+    if data.get("port"):
+        try:
+            return int(data["port"])
+        except (TypeError, ValueError):
+            pass
+    match = re.search(r":(\d{4,5}):(?:tcp|udp)$", node_id)
+    if match:
+        return int(match.group(1))
+    for predecessor in graph.predecessors(node_id):
+        port = _port_of(graph, predecessor, seen)
+        if port is not None:
+            return port
+    return None
+
+
+def graph_attribution(path: Path) -> List[Dict[str, Any]]:
+    """Flags with their engagement and port, derived from the graph structure.
+
+    Needed because targets usually live inside scripts, so the command line (and the
+    ledger) often carries no port at all.
+    """
+    if not path.exists():
+        return []
+    import sys as _sys
+
+    _sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    from agent.core.graph import AssetGraph  # local import: script stays standalone
+    from agent.core.scope import ScopeStore
+
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (json.JSONDecodeError, OSError):
+        return []
+
+    rows: List[Dict[str, Any]] = []
+    if isinstance(raw, dict) and "engagements" in raw:
+        store = ScopeStore.load(path)
+        engagements = [(eid, eng.graph) for eid, eng in store.engagements.items()]
+    else:
+        engagements = [("single", AssetGraph.load(path))]
+
+    for engagement_id, graph in engagements:
+        for node_id, data in graph.graph.nodes(data=True):
+            if data.get("artifact_type") != "flag":
+                continue
+            parents = list(graph.graph.predecessors(node_id))
+            parent = parents[0] if parents else None
+            rows.append(
+                {
+                    "engagement": engagement_id,
+                    "flag": str(data.get("evidence") or ""),
+                    "port": _port_of(graph.graph, parent),
+                    "parent": parent,
+                    "ts": str(data.get("created_at") or "")[11:19],
+                    "command": str(data.get("command") or "")[:70],
+                }
+            )
+    return rows
+
+
 def storage_mode(path: Path) -> str:
     if not path.exists():
         return "missing"
@@ -108,9 +184,57 @@ def storage_mode(path: Path) -> str:
     return "challenge (v3, per-engagement)" if "engagements" in raw else "engagement (single graph)"
 
 
+def graph_verdict(rows: List[Dict[str, Any]]) -> List[str]:
+    if not rows:
+        return []
+    findings: List[str] = []
+    per_port: Dict[Any, List[Dict[str, Any]]] = defaultdict(list)
+    for row in rows:
+        per_port[row["port"]].append(row)
+
+    reusable = {
+        port: items
+        for port, items in per_port.items()
+        if port is not None and len({item["engagement"] for item in items}) > 1
+    }
+    if reusable:
+        findings.append("GRAPH-REUSE: the same port appears in more than one engagement")
+        for port, items in sorted(reusable.items()):
+            ids = sorted({item["engagement"] for item in items})
+            findings.append(f"  :{port} -> {ids}")
+
+    crowded = {
+        port: items
+        for port, items in per_port.items()
+        if port is not None
+        and len({item["engagement"] for item in items}) == 1
+        and len({item["flag"] for item in items}) > 1
+    }
+    if crowded:
+        findings.append(
+            "MULTI-FLAG-ON-PORT: one engagement, one port, several distinct flags"
+        )
+        for port, items in sorted(crowded.items()):
+            findings.append(
+                f"  :{port} ({items[0]['engagement']}) -> "
+                + ", ".join(item["flag"] for item in items)
+            )
+            findings.append(
+                "     if the platform says that challenge has one flag, one of these is a "
+                "decoy/foreign flag; check the commands below"
+            )
+
+    missing = [row for row in rows if row["port"] is None]
+    if missing:
+        findings.append(
+            f"UNATTRIBUTED: {len(missing)} flag(s) could not be traced to a port via edges"
+        )
+    return findings
+
+
 def verdict(ports: Dict[str, Dict[str, Any]]) -> List[str]:
     if not ports:
-        return ["NO-EVIDENCE: no ingest events with a port in this ledger"]
+        return []
     reused = {port: info for port, info in ports.items() if len(info["hints"]) >= 2}
     if reused:
         lines = ["REUSE-EVIDENCE: these ports were used by more than one challenge hint"]
@@ -141,12 +265,22 @@ def main() -> int:
     events = load_events(Path(args.events))
     ports = port_challenge_map(events)
     flags = flag_map(events)
-    findings = verdict(ports)
+    graph_rows = graph_attribution(Path(args.graph))
+    findings = verdict(ports) + graph_verdict(graph_rows)
+    if not ports:
+        findings.insert(
+            0,
+            "LEDGER-HAS-NO-PORTS: the commands did not carry the port (targets live inside "
+            "scripts); attribution below comes from the graph structure",
+        )
+    if not findings:
+        findings.append("NO-DATA: neither the ledger nor the graph yielded flags or ports")
     mode = storage_mode(Path(args.graph))
 
     if args.json:
         print(json.dumps({
             "storage": mode,
+            "graph_flags": graph_rows,
             "ports": {port: {**info, "hints": sorted(info["hints"])} for port, info in ports.items()},
             "flags": flags,
             "findings": findings,
@@ -160,8 +294,15 @@ def main() -> int:
             f"  :{port:<6} calls={info['calls']:<3} hints={sorted(info['hints']) or '-'} "
             f"{info['first']}–{info['last']}"
         )
+    if graph_rows:
+        print("\ngraph attribution (flag -> engagement -> port):")
+        for row in graph_rows:
+            print(
+                f"  {row['ts'] or '-':<8} {row['engagement']:<24} "
+                f"port={str(row['port'] or '-'):<6} {row['flag']}  <- {row['command']}"
+            )
     if flags:
-        print("\nflags captured:")
+        print("\nflags captured (ledger):")
         for row in flags:
             print(
                 f"  {row['ts']} {row['flag']}  port={row['ports'] or '-'} "

@@ -107,12 +107,18 @@ matched again. Two challenges can no longer share a port node or merge their fla
 Whether a port was actually reused is *evidence*, not an assumption:
 
 ```bash
-python script/verify_port_reuse.py                 # port → challenge hints, flags with timestamps
+python script/verify_port_reuse.py                 # graph + ledger attribution
 ```
 
-It prints `REUSE-EVIDENCE` when one port appears under two different challenge identifiers
-(read from script names/targets), `NO-EVIDENCE` when every port maps to one, and
-`INCONCLUSIVE` when commands carry no identifier. Run it before concluding that a merged
+Two sources, because targets usually live inside scripts and never reach the ledger:
+
+* **graph attribution** — each flag is traced through its parent endpoint/service to the
+  port and engagement it belongs to (`GRAPH-REUSE` when one port spans several engagements,
+  `MULTI-FLAG-ON-PORT` when one engagement holds several flags on one port);
+* **ledger attribution** — ports and challenge identifiers parsed from commands/targets
+  (`REUSE-EVIDENCE` when a port maps to two identifiers, `INCONCLUSIVE` when commands carry
+  no identifier). New runs also record `targets` (the node ids a call touched) on every
+  ingest event, which makes the ledger self-describing. Run it before concluding that a merged
 graph came from reuse — the two other explanations are a proxy running in `engagement` mode
 (one graph by design) and a flag-shaped string that is not the challenge's flag. Each flag finding also
 records the command that produced it (`command`) and its `created_at`, both visible in the

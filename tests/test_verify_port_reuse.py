@@ -74,3 +74,61 @@ def test_ports_are_read_from_targets_and_commands():
     ]
     ports = mod.port_challenge_map(events)
     assert set(ports) == {"40565", "46411"}
+
+
+def build_store(path):
+    from agent.core.scope import ScopeStore
+
+    return ScopeStore(path)
+
+
+def test_graph_attribution_maps_flags_to_engagements_and_ports(tmp_path):
+    store = build_store(tmp_path / "g.json")
+    graph = store.graph_for("192.168.87.20:40565")
+    endpoint = graph.add_endpoint("http://192.168.87.20:40565", "/flag", status_code=200)
+    graph.add_finding(endpoint, "f", "CRITICAL", "flag{AAAA}", "flag",
+                      source_command="python3 ch_APEX-002-25_x4.py")
+    store.save()
+
+    rows = mod.graph_attribution(tmp_path / "g.json")
+    assert len(rows) == 1
+    assert rows[0]["port"] == 40565
+    assert rows[0]["engagement"] == "192.168.87.20:40565"
+    assert rows[0]["flag"] == "flag{AAAA}"
+
+
+def test_reuse_across_engagements_is_detected_from_the_graph(tmp_path):
+    store = build_store(tmp_path / "g.json")
+    for command in ("python3 ch_APEX-002-25_x4.py", "python3 ch_APEX-004-25_x2.py"):
+        graph = store.graph_for(f"192.168.87.20:{40565 if '002' in command else 40565}")
+        endpoint = graph.add_endpoint("http://192.168.87.20:40565", "/flag", status_code=200)
+        graph.add_finding(endpoint, "f", "CRITICAL", f"flag{{{command[-12:]}}}", "flag",
+                          source_command=command)
+        store.graph_for("192.168.87.20:46411")  # a different instance in between
+    store.save()
+
+    rows = mod.graph_attribution(tmp_path / "g.json")
+    findings = " | ".join(mod.graph_verdict(rows))
+    assert "GRAPH-REUSE" in findings
+    assert len({row["engagement"] for row in rows}) == 2
+
+
+def test_two_flags_on_one_port_in_one_engagement_are_flagged(tmp_path):
+    store = build_store(tmp_path / "g.json")
+    graph = store.graph_for("192.168.87.20:46411")
+    for tag in ("flag{CCCC}", "flag{DDDD}"):
+        endpoint = graph.add_endpoint("http://192.168.87.20:46411", f"/{tag[-4:]}", status_code=200)
+        graph.add_finding(endpoint, "f", "CRITICAL", tag, "flag")
+    store.save()
+
+    findings = " | ".join(mod.graph_verdict(mod.graph_attribution(tmp_path / "g.json")))
+    assert "MULTI-FLAG-ON-PORT" in findings
+    assert "decoy" in findings
+
+
+def test_challenge_ids_survive_script_naming():
+    rows = [ingest("2026-12-04T05:44:43+00:00",
+                   "timeout 90 python3 /home/kali/scripts/ch_APEX-002-25_x4.py",
+                   "python3", ["flag{AAAA}"])]
+    flags = mod.flag_map(rows)
+    assert flags[0]["hints"] == ["ch_apex-002-25"]

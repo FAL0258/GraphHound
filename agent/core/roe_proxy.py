@@ -734,6 +734,7 @@ def create_app(
                     new_edges=counts.get("new_edges", 0),
                     hint_nodes=parsed.get("hint_nodes", 0),
                     script_files=parsed.get("script_files", 0),
+                    targets=(parsed.get("entities") or [])[:6],
                     delta_chars=len(str(delta.get("markdown", ""))),
                 )
             except Exception as exc:  # noqa: BLE001 - never lose a real tool result
