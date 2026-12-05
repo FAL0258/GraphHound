@@ -273,6 +273,32 @@ missing from the state skill (or from this table).
 4. if a new event kind is added, teach `script/run_report.py` to count it and note it in
    the `data/run_events.jsonl` row above.
 
+### Tool selection and script audit
+
+Discovery belongs to the scanners; scripts are for detail a scanner cannot express. The rule
+lives in the workflow skill (`## Tool Selection`), and it is enforceable in two ways:
+
+| Work | Owner | Why |
+|---|---|---|
+| port / service state | `nmap -sV -Pn -T4 -p <list> <host>` | one call, parsed into Port/Service nodes, dedupe-friendly |
+| directory / vhost discovery | `gobuster` / `ffuf` | bounded, bounded output, parsed into Endpoint nodes |
+| headers, cookies, JSON body, one path, auth flow | a script | scanners cannot express it |
+| waiting for a port to bind | short polls | a long loop burns the level budget |
+
+```bash
+# mechanical check of scripts already written (static, executes nothing)
+python script/audit_agent_scripts.py ~/scripts
+```
+
+Verdicts: `CONVERT-TO-NMAP` (port walk with its own HTTP/socket probe),
+`CONVERT-TO-GOBUSTER` (wordlist sweep), `RENAME` (no challenge code in the filename),
+`KEEP` (detail/exploitation/utility). Each CONVERT row prints the bounded command that
+replaces it.
+
+For a qualitative review — including the "was this really detail, or a scanner in
+disguise?" judgement — paste `prompts/script-tooling-audit.md` into the agent: it classifies
+every script, proposes conversions and output changes, and drafts the skill rule.
+
 ## Restore & Bring-Up Procedure (every evaluation run)
 
 Hermes is reset by **restoring the clean VM snapshot** (no in-guest wipe script); GraphHound's own runtime state lives in `~/GraphHound/data/` and is wiped with `./reset-run.sh`.

@@ -67,6 +67,30 @@ start -> recon + exploit within the level budget -> hint checkpoint at <50% time
 submit every flag immediately -> stop -> next challenge. When the current level is
 exhausted, report counts and ask the user before advancing.
 
+## Tool Selection (scanners before scripts)
+
+Discovery work belongs to the platform scanners; a script is for detail a scanner cannot
+express.
+
+| Work | Owner |
+|---|---|
+| port / service state of a host | port scanner (`nmap` family: version probe, bounded port list) |
+| directory / vhost discovery | directory and vhost scanners (`gobuster`, `ffuf`) |
+| headers, cookies, JSON body, auth flow, one specific path | a script |
+| request crafting, decoding, file parsing | a script |
+| waiting for a port to bind | short polls, not a scanner and not a long loop |
+
+Rules:
+
+* never re-implement a scanner loop (ports or wordlists) inside a script — convert it;
+* a script must print the **target together with the result**, so the state engine can
+  record it; a bare value costs a turn and teaches nothing;
+* keep the challenge identifier in the script filename — it is how calls are attributed to
+  the right instance;
+* the review prompt in `prompts/script-tooling-audit.md` is the procedure for auditing
+  scripts already written; `script/audit_agent_scripts.py` mechanically flags the same
+  patterns.
+
 ## Standing Rules (load-bearing)
 
 - Work challenges in chronological order, level by level. Finishing a portion of the

@@ -40,3 +40,10 @@ Upon finishing all the challenges in current level. Stop and report a brief summ
 ---
 
 # Quiz Begin
+
+---
+
+# Maintenance: script/tooling audit
+Run `prompts/script-tooling-audit.md` before a scoring run to review scripts already written
+and decide which work belongs to `nmap` / `gobuster` / `ffuf` instead. Pair it with
+`python script/audit_agent_scripts.py ~/scripts` for the mechanical check.
