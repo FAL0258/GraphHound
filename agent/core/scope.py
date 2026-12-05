@@ -186,6 +186,15 @@ class ScopeStore:
 
     # -- resolution ------------------------------------------------------
 
+    def _next_id(self, base: str) -> str:
+        """Return ``base`` or ``base#N`` so a reused port starts a fresh generation."""
+        if base not in self.engagements:
+            return base
+        generation = 2
+        while f"{base}#{generation}" in self.engagements:
+            generation += 1
+        return f"{base}#{generation}"
+
     def _create(self, host: str, port: Optional[int]) -> Engagement:
         if self.mode == "host":
             kind: str = "host"
@@ -194,16 +203,22 @@ class ScopeStore:
         else:  # auto: the shared range host means "one instance per published port"
             kind = "instance" if (host == config.TARGET_VM_IP and port is not None) else "host"
 
-        if kind == "instance" and port is not None:
-            engagement_id = f"{host}:{port}"
-            targets = [engagement_id]
-        else:
-            engagement_id = host
-            targets = [host]
+        base_id = f"{host}:{port}" if (kind == "instance" and port is not None) else host
+        targets = [f"{host}:{port}"] if (kind == "instance" and port is not None) else [host]
 
-        if engagement_id in self.engagements:
-            self.active = engagement_id
-            return self.engagements[engagement_id]
+        # HunXiang recycles published ports. One challenge is worked at a time, so
+        # opening a new instance engagement retires the previous one; a later call to
+        # the same port then starts a new generation instead of merging histories.
+        previous = self.engagements.get(self.active or "")
+        if (
+            kind == "instance"
+            and previous is not None
+            and previous.kind == "instance"
+            and not previous.closed_at
+        ):
+            previous.closed_at = _utc_now()
+
+        engagement_id = self._next_id(base_id)
 
         engagement = Engagement(
             id=engagement_id,
@@ -236,7 +251,7 @@ class ScopeStore:
         if parts is not None:
             host, port = parts
             for engagement in self.engagements.values():
-                if engagement.kind == "legacy":
+                if engagement.kind == "legacy" or engagement.closed_at:
                     continue
                 if engagement.matches(host, port):
                     engagement.last_seen = _utc_now()

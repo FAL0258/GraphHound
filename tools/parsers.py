@@ -1560,6 +1560,7 @@ def parse_tool_output(
             evidence=", ".join(flags)[:300],
             artifact_type="flag",
             confidence="high",
+            source_command=(command or "")[:200] or None,
         )
         entities = sorted(set(entities) | {flag_finding})
         findings = sorted(set(findings) | {flag_finding})

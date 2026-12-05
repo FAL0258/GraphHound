@@ -532,6 +532,7 @@ class AssetGraph:
         vulnerability_class: Optional[str] = None,
         cve: Optional[str] = None,
         cwe: Optional[str] = None,
+        source_command: Optional[str] = None,
     ) -> str:
         digest = hashlib.md5(f"{parent_node_id}:{title}".encode("utf-8")).hexdigest()[:10]
         node_id = f"finding:{digest}"
@@ -548,6 +549,7 @@ class AssetGraph:
             vulnerability_class=vulnerability_class,
             cve=cve,
             cwe=cwe,
+            command=str(source_command)[:200] if source_command else None,
         )
         if self.graph.has_node(parent_node_id):
             self._ensure_edge(parent_node_id, node_id, EdgeRelation.HAS_FINDING)

@@ -164,7 +164,8 @@ def build_payload(graph: AssetGraph, scope: str | None = None) -> Dict[str, Any]
                         for key, value in data.items()
                         if key in ("url", "ip", "port", "proto", "product", "version",
                                    "status_code", "severity", "evidence", "cve", "cwe",
-                                   "tool", "target", "exit_status")
+                                   "tool", "target", "exit_status", "command",
+                                   "created_at", "updated_at")
                     },
                 }
             }

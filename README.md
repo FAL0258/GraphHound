@@ -98,6 +98,15 @@ or resets a scope:
 `GRAPHOUND_SCOPE_MODE=instance|host` forces one shape if a range does not fit the rule; a v2
 single-graph file is migrated into a `legacy` engagement the first time challenge mode runs.
 
+**Port reuse.** HunXiang recycles published ports, so `ip:port` alone cannot identify a
+challenge forever. Challenge mode works one instance at a time: opening a new instance
+engagement closes the previous one, and a later call to the same port starts a new
+generation (`192.168.87.20:40565#2`). Closed engagements are never matched again, so two
+challenges can no longer share a port node or merge their flags. Each flag finding also
+records the command that produced it (`command`) and its `created_at`, both visible in the
+viewer's details panel; `script/trace_challenge.py --port <port>` lists captured flags with
+timestamps so two sessions on one port are obvious.
+
 A challenge that publishes **several** ports is not guessed at: the mode is the decision.
 Run that challenge with `--mode engagement` (one graph for the box) or merge engagements
 explicitly with `graph_cli scope use`. The authoritative fix is the optional

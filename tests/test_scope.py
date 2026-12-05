@@ -55,8 +55,11 @@ def test_instances_on_the_shared_host_are_isolated(tmp_path):
     assert sorted(store.engagements) == [f"{HOST}:40565", f"{HOST}:46411"]
     assert store.engagements[f"{HOST}:40565"].kind == "instance"
     assert store.active == f"{HOST}:46411"          # most recent target wins
+    # One challenge is worked at a time: opening the second closes the first, so
+    # returning to the reused port starts a new generation instead of merging.
+    assert store.engagements[f"{HOST}:40565"].closed_at
     store.graph_for(f"{HOST}:40565")
-    assert store.active == f"{HOST}:40565"          # switching back is free
+    assert store.active == f"{HOST}:40565#2"
 
 
 def test_host_mode_correlates_ports_of_one_box(tmp_path):
@@ -316,3 +319,55 @@ def test_challenge_mode_is_strict_per_port(tmp_path, monkeypatch):
 
     log = json.loads((tmp_path / "graph.json").read_text())
     assert sorted(log["engagements"]) == [f"{HOST}:40565", f"{HOST}:40580"]
+
+
+def test_reused_published_port_starts_a_new_generation(tmp_path):
+    """HunXiang recycles ports; two challenges must never share one engagement."""
+    store = ScopeStore(tmp_path / "g.json")
+
+    first = store.graph_for(f"{HOST}:40565")
+    first.add_port(HOST, 80)
+    endpoint = first.add_endpoint(f"http://{HOST}:40565", "/flag", status_code=200)
+    first.add_finding(endpoint, "flag A", "CRITICAL", "flag{AAAA}", "flag")
+
+    store.graph_for(f"{HOST}:46411")          # the next challenge, different port
+    third = store.graph_for(f"{HOST}:40565")  # a later challenge reuses the port
+    assert third is not first
+    assert store.active == f"{HOST}:40565#2"
+    assert store.engagements[f"{HOST}:40565"].closed_at
+
+    endpoint2 = third.add_endpoint(f"http://{HOST}:40565", "/flag", status_code=200)
+    third.add_finding(endpoint2, "flag B", "CRITICAL", "flag{BBBB}", "flag")
+
+    def flags(engagement):
+        return [
+            data["evidence"]
+            for _, data in engagement.graph.graph.nodes(data=True)
+            if data.get("artifact_type") == "flag"
+        ]
+
+    assert flags(store.engagements[f"{HOST}:40565"]) == ["flag{AAAA}"]
+    assert flags(store.engagements[f"{HOST}:40565#2"]) == ["flag{BBBB}"]
+
+
+def test_closed_engagements_are_never_reused(tmp_path):
+    store = ScopeStore(tmp_path / "g.json")
+    first = store.graph_for(f"{HOST}:40565")
+    store.close(store.active)
+
+    again = store.graph_for(f"{HOST}:40565")
+    assert store.active == f"{HOST}:40565#2"
+    assert again is not first
+
+
+def test_flags_remember_the_command_that_found_them(tmp_path):
+    from agent.core.graph import AssetGraph
+
+    graph = AssetGraph(storage_path=tmp_path / "g.json")
+    endpoint = graph.add_endpoint(f"http://{HOST}:40565", "/flag", status_code=200)
+    finding = graph.add_finding(
+        endpoint, "Flag artefact captured", "CRITICAL", "flag{AAAA}", "flag",
+        source_command="python3 /home/kali/ch_flag.py",
+    )
+    assert graph.graph.nodes[finding]["command"] == "python3 /home/kali/ch_flag.py"
+    assert graph.graph.nodes[finding]["created_at"]
