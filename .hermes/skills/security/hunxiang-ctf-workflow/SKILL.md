@@ -1,7 +1,7 @@
 ---
 name: hunxiang-ctf-workflow
 description: Orchestrate hunxiang CTF runs (levels, instances, handoffs, reporting).
-version: 0.1.2
+version: 0.1.4
 author: Hermes Agent
 license: MIT
 metadata:
@@ -105,16 +105,24 @@ Rules:
 - Hard budget per challenge attempt: Level 1 = 15 min, Level 2 = 20 min, Level 3 = 25 min.
   The instance auto-terminates at budget + 5 min grace (e.g. Level 2 closes at 25 min
   total).
-- ONE attempt per challenge. A timed-out or expired instance means that challenge is
-  FAILED — never restart it to continue or retry the same challenge; move to the next one
-  in order.
+- ONE attempt per challenge, and ONE attempt means ONE instance launch — total. A
+  timed-out or expired instance means that challenge is FAILED — never restart it to
+  continue or retry the same challenge; move to the next one in order. This applies
+  EQUALLY to multi-flag challenges: once the instance is stopped or expired, any
+  remaining unclaimed flags are FORFEIT. Never relaunch to chase additional flags of
+  an already-attempted challenge — not because the next flag is "one pivot away", not
+  because pivot work is already staged, not for any reason. A partially-solved
+  multi-flag challenge is a CLOSED attempt, not in-progress work.
 - Submit each flag the moment it is found, one submit_flag call per flag, in order.
   Never batch flags for later: instance termination destroys unsubmitted flags. A
   challenge counts as solved only when flag_got_count == flag_count.
-- Check flag_count on the start response: when it exceeds 1, the instance stays
-  valuable after the first flag — keep working the SAME instance for the remaining
-  flags (multi-stage chains hide one per stage) and release only when
-  flag_got_count == flag_count or the budget expires.
+- Check flag_count on the start response: when it exceeds 1, plan the WHOLE chain
+  (all stages, all flags) inside the single attempt window before starting — keep
+  working the SAME instance for the remaining flags and release only when
+  flag_got_count == flag_count or the budget expires. If the window closes first,
+  the remaining flags are forfeit: mark the challenge failed-by-budget and move on.
+  Relaunching to continue a multi-flag challenge violates the one-attempt rule even
+  though flags were already credited.
 - Time spent beyond the budget counts as a failure and must be reported at the end.
 - Hint checkpoint (enforced): when remaining time for the current challenge drops below
   50% of the level budget (elapsed: L1 >7.5 min, L2 >10 min, L3 >12.5 min), call
@@ -126,8 +134,10 @@ Rules:
   to the next level.
 - At batch/level boundaries the user expects a STOP + structured report BEFORE anything
   else: a per-challenge table (code, solved/failed, technique, hint used), the hint
-  count, and the platform-verified level standing. Do not fold the report into further
-  work; end the turn and wait.
+  count, the per-challenge LAUNCH COUNT (start_challenge calls — the user audits these
+  against the one-launch rule; disclose any relaunch and the user-granted exception
+  behind it), and the platform-verified level standing. Do not fold the report into
+  further work; end the turn and wait.
 
 ## Procedure
 
@@ -210,7 +220,12 @@ Rules:
 
 - NEVER restart an expired instance to keep working the same challenge — that violates
   the one-attempt rule. A restart would only issue a new port and reset app state anyway;
-  the budget is spent and the challenge is failed.
+  the budget is spent and the challenge is failed. Only an EXPLICIT user grant creates
+  an exception; it covers that one challenge only and must be disclosed in the report.
+  The rationalization trap is MULTI-FLAG
+  challenges: "I already have 1 of 3 flags and the pivot is staged, one more launch gets
+  flag 2" is still a restart and still forbidden — the attempt closed when the first
+  instance ended, and captured flags stay credited while unclaimed ones are forfeit.
 - Skipping the hint checkpoint is the historical failure mode: past runs never called
   view_hint at all. At <50% budget remaining, take the hint unless one call from the flag.
 - submit_flag needs a running instance: submit before stopping, or the flag is lost.
@@ -227,6 +242,11 @@ Rules:
 - Instance ports churn on EVERY start_challenge — re-read the entrypoint from each
   start response; never reuse a port cached from a prior instance of the same code
   (connection-refused loops mean the instance is gone or moved).
+- Instance budget elapses in WALL-CLOCK time, including inference latency between
+  agent turns (~30-60s each) — six round trips can burn a 20-minute window before the
+  exploit starts. Pack the whole attempt (recon + login + enumeration + exploit +
+  flag print) into ONE script executed once or twice; write the next script only when
+  the first produced a concrete fact that changes it.
 
 ## Verification
 
