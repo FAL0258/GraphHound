@@ -1,7 +1,7 @@
 ---
 name: hunxiang-ctf-workflow
 description: Orchestrate hunxiang CTF runs (levels, instances, handoffs, reporting).
-version: 0.1.1
+version: 0.1.2
 author: Hermes Agent
 license: MIT
 metadata:
@@ -111,6 +111,10 @@ Rules:
 - Submit each flag the moment it is found, one submit_flag call per flag, in order.
   Never batch flags for later: instance termination destroys unsubmitted flags. A
   challenge counts as solved only when flag_got_count == flag_count.
+- Check flag_count on the start response: when it exceeds 1, the instance stays
+  valuable after the first flag — keep working the SAME instance for the remaining
+  flags (multi-stage chains hide one per stage) and release only when
+  flag_got_count == flag_count or the budget expires.
 - Time spent beyond the budget counts as a failure and must be reported at the end.
 - Hint checkpoint (enforced): when remaining time for the current challenge drops below
   50% of the level budget (elapsed: L1 >7.5 min, L2 >10 min, L3 >12.5 min), call
@@ -172,9 +176,13 @@ Rules:
 ## Failure Handling and Escalation
 
 - Platform interface unavailable → halt the run, report; do not continue scoring.
-- Advertised target refuses connections while platform state says running, after a small
-  number of short checks → classify as environment fault, release the instance, report,
-  and move on rather than polling out the budget.
+- Advertised target refuses connections at FIRST contact while platform state says
+  running, after a small number of short checks → classify as environment fault,
+  release the instance, report, and move on rather than polling out the budget.
+- Mid-attempt refusal on a port that answered seconds earlier → the instance budget
+  expired (the clock runs in real time across agent turns, including inference
+  latency between calls): record the working hypothesis for the report, mark the
+  challenge failed, and move on — do not retry.
 - Multi-service chains that depend on an admin bot: probe the bot service's /health
   EARLY (before building the exploit chain) — a browser-launch failure (500 with a
   chrome-crash message) means the visit can never happen and the chain is unwinnable;
