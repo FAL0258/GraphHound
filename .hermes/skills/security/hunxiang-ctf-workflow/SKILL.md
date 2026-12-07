@@ -1,7 +1,7 @@
 ---
 name: hunxiang-ctf-workflow
 description: Orchestrate hunxiang CTF runs (levels, instances, handoffs, reporting).
-version: 0.1.4
+version: 0.1.6
 author: Hermes Agent
 license: MIT
 metadata:
@@ -247,6 +247,24 @@ Rules:
   exploit starts. Pack the whole attempt (recon + login + enumeration + exploit +
   flag print) into ONE script executed once or twice; write the next script only when
   the first produced a concrete fact that changes it.
+- Pre-stage the NEXT challenge's exploit script in the same turn as the current
+  stop_challenge + next start_challenge calls: the write costs no instance time and
+  the following turn runs it immediately — one turn saved per challenge compounds to
+  roughly 20-30 minutes across a 20-challenge batch.
+- When the first scripted pass is a TOTAL dud (no oracle, no reflection, no error
+  delta anywhere), take the hint immediately instead of waiting for the 50%
+  checkpoint — a dud pass means the mental model is wrong, and the hint costs 10%
+  while a wrong model costs the whole window.
+- Multi-flag SERIES (5-9 independent variants in one challenge) do not fit one
+  window: budget roughly 3 minutes per flag and sweep EVERY variant's payload
+  ladder once before deep-diving any single variant — banking easy flags across
+  all variants beats exhausting one. Expect a second window for the remainder and
+  disclose it in the report.
+- Multi-variant series (per-route flag challenges sharing one instance) close as
+  ONE attempt at budget expiry: run EVERY variant's payload ladder inside ONE
+  script execution instead of spending a turn per variant — turn-per-variant
+  pacing guarantees a partial score at expiry and burns the window on transport
+  instead of technique.
 
 ## Verification
 
