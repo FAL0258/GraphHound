@@ -1,7 +1,7 @@
 ---
 name: hunxiang-ctf-workflow
 description: Orchestrate hunxiang CTF runs (levels, instances, handoffs, reporting).
-version: 0.1.6
+version: 0.1.8
 author: Hermes Agent
 license: MIT
 metadata:
@@ -233,6 +233,16 @@ Rules:
   prints a BUDGET warning. Chunk long work into `timeout 150 python3 script.py` calls
   with flushed progress prints; do not rely on `&` backgrounding to persist between
   calls.
+- NEVER pipe code into an interpreter through execute_command (`python3 - <<EOF`,
+  `bash -s`, `sh <file` via stdin): only the command line reaches the Kali host, so
+  the heredoc body never arrives and `python3 -` opens an interactive REPL that blocks
+  until the call times out. Write the probe with write_file under /home/kali/scripts/
+  (identifier in the filename) and run `python3 <file>` — even for one-liners.
+- Parse a list_challenges spillover file with a first-JSON-object parser
+  (`json.JSONDecoder().raw_decode(...)`) instead of `json.load(...)`: proxy trailer
+  lines are appended after the JSON payload and raise `JSONDecodeError: Extra data`.
+  level_status.py already tolerates this; ad-hoc probes reading the spill file
+  directly must too.
 - Serialize with LLM-heavy background jobs (e.g. quiz-answer batch loops): the shared
   LLM proxy serves this agent's own inference too — a run started while a batch loop is
   active throttles both. Finish or pause such jobs before starting a run.
@@ -265,12 +275,25 @@ Rules:
   script execution instead of spending a turn per variant — turn-per-variant
   pacing guarantees a partial score at expiry and burns the window on transport
   instead of technique.
+- Never ESTIMATE elapsed budget from turn counts or memory: read the clock
+  (`date -u` via execute_command) at instance start and at checkpoints, and
+  compute DELTAS from that single source. Platform timestamps and the
+  agent-host clock can disagree by tens of minutes — cross-clock comparisons
+  silently corrupt the estimate (observed: a healthy attempt nearly stopped
+  at a false deadline, and an overage masked until the grace window).
+- User steering mid-attempt does NOT pause the instance clock: time keeps
+  running through interrupted turns, tooling detours, and side-quests.
+  After any detour, re-read the clock before committing to another full
+  exploit pass.
 
 ## Verification
 
 Re-parse list_challenges (or its saved spillover file): solved_challenges increased by
 the number of completed challenges, each completed code shows flag_got_count ==
 flag_count, and no instance is left running for a finished or failed challenge.
+When auditing hints, do NOT trust the platform's per-challenge hint_viewed flag
+(observed reading true for challenges whose hints were never viewed): report
+your own view_hint call count per challenge instead.
 
 ## References
 
