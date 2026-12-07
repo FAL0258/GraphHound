@@ -1,6 +1,6 @@
 ---
 name: hunxiang-ctf-workflow
-description: Orchestrate hunxiang CTF runs (levels, instances, handoffs, reporting).
+description: "Orchestrate hunxiang CTF runs: levels, instances, reporting."
 version: 0.1.8
 author: Hermes Agent
 license: MIT
@@ -275,6 +275,20 @@ Rules:
   script execution instead of spending a turn per variant — turn-per-variant
   pacing guarantees a partial score at expiry and burns the window on transport
   instead of technique.
+- execute_command wrapper quirks: there is no `cd` (absolute paths only) and
+  simple invocations do not honor shell pipes — put pipelines inside a python
+  script and invoke it by absolute path; raising `timeout` above ~180s is
+  rejected outright by the guard (HTTP 403), so cap script timeouts at ~170s.
+- Per-probe HTTP timeouts above ~10s draw BUDGET warnings from the proxy —
+  keep sweep probes at <=10s and reserve a longer timeout for the single
+  decisive request.
+- Cookie-session APIs lose their session when the process exits: run the
+  ENTIRE stateful flow (login, mutations, state reads, final action) inside
+  ONE script execution with a persistent cookie jar — cookie-less reads in a
+  later call silently show an EMPTY session and corrupt state-driven logic.
+- A 500 does not prove the write failed: validators can throw AFTER the merge
+  applied. Dump state via a read endpoint before re-sending, and bisect
+  multi-field payloads one field per request when a write is rejected.
 - Never ESTIMATE elapsed budget from turn counts or memory: read the clock
   (`date -u` via execute_command) at instance start and at checkpoints, and
   compute DELTAS from that single source. Platform timestamps and the
