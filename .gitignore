@@ -239,3 +239,6 @@ data/*.tmp
 *.swo
 *~
 data/current_graph.json
+
+# Archived run state (evidence, kept locally)
+runs/

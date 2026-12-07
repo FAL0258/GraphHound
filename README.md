@@ -69,9 +69,30 @@ Two files, two roles — the same paths in both modes, so the skill can name the
 | `data/run_events.jsonl` | per-call telemetry (`ingest` / `duplicate` / `blocked` / `budget` / `timeout`) | every guarded call |
 | `data/failure_dossier.jsonl` | parse and turn failures | `runner.py` only |
 
-Nothing resets itself: `./reset-run.sh` is your explicit "start over" (it clears both graph
-files, the event ledger and dossiers). `./reset-run.sh --keep-history` copies the pair into
-`runs/<UTC>/` first.
+Nothing resets itself: `./reset-run.sh` is your explicit "start over". It asks whether to
+archive the current run first, then wipes both graph files, the event ledger and dossiers.
+
+```bash
+./reset-run.sh                  # interactive: "archive … before wiping? [y/N]"
+./reset-run.sh --keep-history   # archive without asking
+./reset-run.sh --no-archive     # wipe without asking
+./reset-run.sh --yes            # non-interactive, accept the default (archive when state exists)
+```
+
+Archiving copies (never moves) into `runs/<UTC-DATE-TIME>/`:
+
+| File | Content |
+|---|---|
+| `asset_graph.json` | the log (v3 store, all engagements) |
+| `current_graph.json` | the active state at reset time |
+| `run_events.jsonl` | per-call telemetry |
+| `failure_dossier.jsonl` | parse/turn failures, when present |
+| `report.txt` | `run_report.py` summary, generated before the wipe |
+| `manifest.txt` | timestamp, host, storage mode (challenge vs engagement), file sizes |
+
+Collisions get a `-2` suffix. In a non-interactive shell (no TTY, e.g. cron or a test) the
+default is **not** to archive, so nothing can hang waiting for input — pass
+`--keep-history` when you want the archive. `runs/` is gitignored: evidence stays local.
 
 ### Modes (chosen at proxy start)
 
