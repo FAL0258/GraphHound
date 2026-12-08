@@ -1,7 +1,7 @@
 ---
 name: hunxiang-ctf-workflow
 description: "Orchestrate hunxiang CTF runs: levels, instances, reporting."
-version: 0.1.8
+version: 0.2.1
 author: Hermes Agent
 license: MIT
 metadata:
@@ -313,6 +313,88 @@ Rules:
   must be echoed back EXACTLY — parse the response HTML for hidden inputs
   before re-firing the password POST; guessing the hidden value keeps the
   loop spinning and burns turns.
+- Two-step logins validate the FULL form contract: the password step may
+  require username + user_id + password TOGETHER (posting a subset 400s).
+  Submit exactly the fields the step-1 response rendered, hidden included.
+- Use keep-alive http.client for scan loops: ~1000 requests in ~8s versus
+  per-request urllib overhead. And scan ID spaces DENSELY when the layout
+  is unknown — a step-7 sparse sweep skipped a target id sitting between
+  two known values; the dense re-scan found it in one pass.
+- Read authz error BODIES as design documentation: "not the creator nor
+  the archiver" names every role that grants access — a state-changing
+  action that ASSIGNS the missing role (archive) is the bypass, and the
+  same endpoint doubles as a 404/200 existence oracle.
+- When a direct response dead-ends, check SIDE-EFFECT surfaces: tampered
+  objects frequently display their content somewhere else (an archive
+  list, another user's dashboard) — the challenge description's "displayed
+  somewhere else" phrasing is a literal instruction.
+- Identity inputs (custom headers, forged JWTs) often validate the id
+  against the user table: 400 "invalid X" = nonexistent, 200 = valid.
+  That 400/200 split turns brute-forcing target identities into a cheap
+  sweep — and it applies to FORGED tokens too (bogus signatures accepted,
+  ids still validated).
+- When an app issues TWO cookies (framework session + JWT/token), test
+  them as a PAIR: the signed session may authenticate while the token is
+  decoded UNVERIFIED for identity — forging only the token gets rejected,
+  forging only the session loses the identity override.
+- Pre-arm OOB listeners BEFORE firing exploit scripts (detached via
+  setsid, hits appended to a log). A 500 response can still carry a
+  fired command — judge success by the listener log, never the status
+  code, and never re-fire a payload whose marker already landed.
+- Submit the CLEAN flag form first when extracted content shows doubled
+  delimiters (flag{...}} artifacts from generators): the grader stores the
+  single-delimiter string, and one rejected submission costs nothing.
+- When a bypass ladder fails repeatedly, pivot to DATA EXTRACTION through
+  whatever oracle exists (blind SQLi dump of users/tables) instead of
+  theorizing why the bypass fails. And when the extracted last mile is an
+  uncrackable hash, allocate the remaining window to extraction breadth
+  (columns, tables, file-read probes) — wordlist cracking is one cheap
+  local pass (14M md5 ≈ 9s) but NOT a substitute for the in-window flag.
+- Instances may 500 on EVERY route for ~30s after start (app warm-up):
+  poll the root until 200 before interpreting any result, or warm-up 500s
+  will be misread as broken app behavior.
+- A RELAUNCHED instance is a new draw, not a resume: seed ids (test=10032
+  vs test=1), session payload shapes (string vs int ids), and even TEMPLATE
+  ENVIRONMENT contents (jinja globals present vs stripped to a sandbox)
+  have all differed between boots of the same challenge code. Re-verify
+  every captured assumption — session payloads, enumeration results, env
+  probes — from scratch after any relaunch; never port them across boots.
+- A database container that fails DNS resolution (getaddrinfo error in
+  mysqli/PDO errors) makes ALL auth endpoints fail permanently: sign-up,
+  sign-in, and every post-auth page are dead. This is an ENVIRONMENT
+  FAULT, not a technique failure — no amount of injection or session
+  tampering fixes a missing DB. Classify as unsolvable, release, and
+  move on instead of burning the budget on payloads that cannot reach
+  the data store. The flag lives in the DB the app cannot reach.
+- Mechanism-consistency discipline: once a workaround is established
+  (e.g. banned characters stashed in request HEADERS), EVERY subsequent
+  payload must route those characters through it. One payload with the
+  banned character inline poisons the whole run's results (everything reads
+  as filter-blocked) and sends debugging down false paths.
+- When a chain 500s, bisect the CHAIN LINK BY LINK with minimal-pair probes
+  (the working payload vs the failing one, differing in ONE construct), and
+  confirm object types before probing further: `|length` on a module or
+  function throws (false-500), so a failed `|length` probe may mean the
+  object exists but is unsized — repr-probe it (bare render → not-a-number
+  400 = exists) before concluding absence.
+- Do NOT switch challenges while debugging a failed attempt: the user said
+  "stop and report" once (mid-chain), but if they then say "continue on the
+  one you're working on", FINISH the current challenge first (release its
+  instance only when done or budget-exhausted). Never release an in-flight
+  instance in the same tool batch as launching the next one — a premature
+  stop destroys session state the user may want continued.
+- When extracting char-by-char from a restricted template env, |length on
+  non-sized objects (modules, functions, booleans) causes 500s — use
+  |string|length instead (renders repr, then measures), or |list|length
+  for arrays. A 500 from |length does NOT mean the object is missing.
+- Verify the instance is STILL RUNNING before each new batch of probes:
+  the user may have stopped it mid-session (stop_challenge) or the budget
+  may have expired. A connection-refused at the start of a new script means
+  the instance is gone — stop and report, don't burn time re-trying.
+- Debugging detours that outlive the instance: if the budget expires or the
+  instance is stopped during a long debugging chain, MARK THE CHALLENGE
+  FAILED and move to the NEXT one. Do not relaunch to continue debugging —
+  the attempt window is closed.
 
 ## Verification
 
