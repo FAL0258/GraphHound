@@ -194,10 +194,11 @@ Rules:
   latency between calls): record the working hypothesis for the report, mark the
   challenge failed, and move on — do not retry.
 - Multi-service chains that depend on an admin bot: probe the bot service's /health
-  EARLY (before building the exploit chain) — a browser-launch failure (500 with a
-  chrome-crash message) means the visit can never happen and the chain is unwinnable;
-  classify as environment fault, release, and move on instead of burning budget on
-  payloads that will never render.
+  EARLY on EVERY service port at recon time (not just the root or the obvious
+  web port — the bot may run on a separate port from the app) — a browser-launch
+  failure (500 with a chrome-crash message) means the visit can never happen and
+  the chain is unwinnable; classify as environment fault, release, and move on
+  instead of burning budget on payloads that will never render.
 - Repeated guard refusals for the same command → stop and report the conflict instead of
   looping.
 - Context compaction → reload this skill's standing rules and re-read state before the
@@ -299,6 +300,19 @@ Rules:
   running through interrupted turns, tooling detours, and side-quests.
   After any detour, re-read the clock before committing to another full
   exploit pass.
+- Type-confusion payloads (objects where strings are expected, e.g.
+  `{"password": {"$ne": ""}}` on a login field) can FATAL-CRASH a
+  single-process Node/Python server with no supervisor restart: the
+  process dies and never answers again, burning the entire remaining
+  attempt on ONE payload. Before firing one at an auth/entry endpoint,
+  confirm multi-process behavior (cluster workers, pm2-style supervisor)
+  from source or debug pages — or accept the risk knowingly at the END of
+  the attempt, never the start.
+- Login form loops that return the SAME page after password submission
+  mean a hidden field from the step-1 response (user_id, csrf, step)
+  must be echoed back EXACTLY — parse the response HTML for hidden inputs
+  before re-firing the password POST; guessing the hidden value keeps the
+  loop spinning and burns turns.
 
 ## Verification
 
