@@ -395,6 +395,11 @@ Rules:
   instance is stopped during a long debugging chain, MARK THE CHALLENGE
   FAILED and move to the NEXT one. Do not relaunch to continue debugging —
   the attempt window is closed.
+- Auxiliary services (mailboxes, callback collectors, admin bots) live and
+  die with their OWN challenge instance: a callback channel aimed at
+  another challenge's stopped instance is connection-refused by the time
+  it fires. Keep persistent listeners on the operator side, or use capture
+  endpoints inside the CURRENT challenge's instance only.
 
 ## Verification
 
