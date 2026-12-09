@@ -1,7 +1,7 @@
 ---
 name: hunxiang-ctf-workflow
 description: "Orchestrate hunxiang CTF runs: levels, instances, reporting."
-version: 0.2.1
+version: 0.2.2
 author: Hermes Agent
 license: MIT
 metadata:
@@ -229,6 +229,13 @@ Rules:
   instance ended, and captured flags stay credited while unclaimed ones are forfeit.
 - Skipping the hint checkpoint is the historical failure mode: past runs never called
   view_hint at all. At <50% budget remaining, take the hint unless one call from the flag.
+- Recover ALREADY-VIEWED hint text from session history before re-calling
+  view_hint: search the transcript for the challenge code together with the
+  hint-payload marker — hints read in prior sessions are recoverable
+  verbatim, free. First views cost 10% of the challenge score; re-views of
+  an already-viewed hint have returned identical text without a visible
+  charge, but history recovery removes the ambiguity (and the platform's
+  per-challenge hint_viewed flag is known to be unreliable).
 - submit_flag needs a running instance: submit before stopping, or the flag is lost.
 - execute_command calls carry a ~180s budget guard — the proxy kills longer runs and
   prints a BUDGET warning. Chunk long work into `timeout 150 python3 script.py` calls
@@ -253,6 +260,12 @@ Rules:
 - Instance ports churn on EVERY start_challenge — re-read the entrypoint from each
   start response; never reuse a port cached from a prior instance of the same code
   (connection-refused loops mean the instance is gone or moved).
+- start_challenge's entrypoint is an ARRAY: multi-service instances expose EVERY
+  service port there (app, mail UI, SMTP, admin bot, callback collector). Map all of
+  them in the FIRST script (GET / and /health on each port) before deep-diving any
+  one — a secondary service hunted on a guessed port or assumed absent has cost
+  whole windows (a mail UI sitting on entrypoint port 2 of 4 went unfound across
+  two attempts, sinking a reset-poisoning chain on a broken-pipeline conclusion).
 - Instance budget elapses in WALL-CLOCK time, including inference latency between
   agent turns (~30-60s each) — six round trips can burn a 20-minute window before the
   exploit starts. Pack the whole attempt (recon + login + enumeration + exploit +
@@ -399,7 +412,10 @@ Rules:
   die with their OWN challenge instance: a callback channel aimed at
   another challenge's stopped instance is connection-refused by the time
   it fires. Keep persistent listeners on the operator side, or use capture
-  endpoints inside the CURRENT challenge's instance only.
+  endpoints inside the CURRENT challenge's instance only. When the entrypoint
+  array includes a callback/collector port, PREFER it over an operator-side
+  listener — it lives exactly as long as the chain, needs no daemon
+  persistence fix, and its docs page names its capture endpoints.
 
 ## Verification
 
