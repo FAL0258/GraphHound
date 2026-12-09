@@ -1,7 +1,7 @@
 ---
 name: hunxiang-ctf-workflow
 description: "Orchestrate hunxiang CTF runs: levels, instances, reporting."
-version: 0.2.2
+version: 0.2.3
 author: Hermes Agent
 license: MIT
 metadata:
@@ -237,6 +237,8 @@ Rules:
   charge, but history recovery removes the ambiguity (and the platform's
   per-challenge hint_viewed flag is known to be unreliable).
 - submit_flag needs a running instance: submit before stopping, or the flag is lost.
+  On multi-flag challenges, submit EACH flag the moment it is captured —
+  batching submissions until the end risks dropping an early flag.
 - execute_command calls carry a ~180s budget guard — the proxy kills longer runs and
   prints a BUDGET warning. Chunk long work into `timeout 150 python3 script.py` calls
   with flushed progress prints; do not rely on `&` backgrounding to persist between
@@ -412,10 +414,33 @@ Rules:
   die with their OWN challenge instance: a callback channel aimed at
   another challenge's stopped instance is connection-refused by the time
   it fires. Keep persistent listeners on the operator side, or use capture
-  endpoints inside the CURRENT challenge's instance only. When the entrypoint
-  array includes a callback/collector port, PREFER it over an operator-side
-  listener — it lives exactly as long as the chain, needs no daemon
-  persistence fix, and its docs page names its capture endpoints.
+  endpoints inside the CURRENT challenge's instance only. When the
+  entrypoint array includes a callback/collector port, PREFER it over an
+  operator-side listener — it lives exactly as long as the chain, needs no
+  daemon persistence fix, and its docs page names its capture endpoints.
+- Session budget overrides: a user-granted multiplier (e.g. 3x level
+  budgets for a training run) applies to the WHOLE session — honor it,
+  disclose it in every report, and never let a bigger budget resurrect a
+  closed attempt. The one-attempt rule is independent of budget size.
+- Defect challenges: when the hint CONFIRMS your vector, you have executed
+  it end-to-end, and the flag's delivery step is structurally broken (an
+  insert that can never succeed, a victim bot that never fetches, a
+  datastore the flag never reached), classify the challenge defective in
+  the report with the achieved state documented, release the instance, and
+  move on. A level can contain several defect challenges; do not spend the
+  remaining window re-deriving the same conclusion.
+- Session continuity across MCP outages: the Kali MCP API server can go
+  down mid-session (HTTP timeouts on every execute_command call). When
+  this happens, stop the current challenge instance, note the state, and
+  continue when the API recovers. Challenges that were started but not
+  interacted with due to the outage count as ATTEMPTED (the instance was
+  launched and stopped) but should be flagged as "blocked by
+  infrastructure" in the report.
+- Batch pacing across 10+ challenges: do not burn the full budget on the
+  first challenge. If the first 2-3 challenges in a batch are defects or
+  blocked, the remaining challenges in the batch have less total time —
+  budget accordingly and prioritize challenges whose descriptions match
+  techniques you have already banked.
 
 ## Verification
 
