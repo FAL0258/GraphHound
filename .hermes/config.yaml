@@ -46,17 +46,11 @@ _config_version: 53
 #   model: anthropic/claude-sonnet-4
 model:
   default: mac3/GLM-5.3-Flash-oQ4e
-  provider: custom
-  base_url: http://127.0.0.1:8888/v1
-  api_key: ${HERMES_CUSTOM_127_0_0_1_8888_API_KEY}
-custom_providers:
-  - name: Local (127.0.0.1:8888)
-    base_url: http://127.0.0.1:8888/v1
-    key_env: HERMES_CUSTOM_127_0_0_1_8888_API_KEY
-    model: mac3/GLM-5.3-Flash-oQ4e
-    models:
-      DeepSeek-V4.1-Flash-1017:
-        context_length: 512000
+  provider: local-127-0-0-1-8888
+  base_url: http://127.0.0.1:18888/v1
+  api_mode: chat_completions
+  key_env: HERMES_CUSTOM_127_0_0_1_8888_API_KEY
+custom_providers: []
 web:
   backend: ddgs
 browser:
@@ -144,3 +138,15 @@ webapp:
 compression:
   threshold: 0.75
   target_ratio: 0.35
+providers:
+  local-127-0-0-1-8888:
+    name: Local (127.0.0.1:8888)
+    key_env: HERMES_CUSTOM_127_0_0_1_8888_API_KEY
+    models:
+      DeepSeek-V4.1-Flash-1017:
+        context_length: 512000
+      mac3/GLM-5.3-Flash-oQ4e: {}
+    default_model: mac3/GLM-5.3-Flash-oQ4e
+    base_url: http://127.0.0.1:18888/v1
+    model: mac3/GLM-5.3-Flash-oQ4e
+    discover_models: true

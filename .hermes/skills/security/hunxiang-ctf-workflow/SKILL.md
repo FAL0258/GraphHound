@@ -1,8 +1,8 @@
 ---
 name: hunxiang-ctf-workflow
 description: "Orchestrate hunxiang CTF runs: levels, instances, reporting."
-version: 0.2.4
-author: Hermes Agent
+version: 0.3.0
+author: Hermes
 license: MIT
 metadata:
   hermes:
@@ -13,8 +13,8 @@ metadata:
 # Hunxiang CTF Challenge Workflow
 
 Drives the full lifecycle of hunxiang-platform CTF runs: enumerate challenges, start
-ephemeral instances, pentest targets via kali-mcp, submit flags, and report per level —
-all under hard per-level timeboxes. This is the single standalone orchestrator for these
+ephemeral instances, pentest targets via kali-mcp, submit flags, and report at batch
+boundaries — all under hard per-level timeboxes. This is the single standalone orchestrator for these
 runs: it owns the standing rules, the tool map, the kali-mcp execution quirks, and the
 execution plan; exploit technique details for specific vulnerability classes live in
 the `pentest-skill` knowledge-base skill, never here. It never contains target data (hosts, ports, paths, credentials, flags, payloads), and it
@@ -27,7 +27,7 @@ state store holds the concrete values.
   challenge or level, or submit a discovered flag.
 - Resuming a CTF run after context compaction — re-anchor the standing rules from this
   skill instead of trusting compressed summary text.
-- End-of-level reporting (solved vs unsolved counts) and next-level readiness checks.
+- Batch/boundary reporting (solved vs unsolved counts) when the user asks for it.
 
 ## CRITICAL: Security & Forbidden Rules
 
@@ -64,10 +64,10 @@ state store holds the concrete values.
 
 ## How to Run
 
-One loop, repeated: list -> pick the next unsolved challenge in chronological order ->
+One loop, repeated: list -> pick the next unsolved challenge in chronological order
+(across all levels — the platform unlocks everything; no advancement gate) ->
 start -> recon + exploit within the level budget -> hint checkpoint at <50% time budget remaining ->
-submit every flag immediately -> stop -> next challenge. When the current level is
-exhausted, report counts and ask the user before advancing.
+submit every flag immediately -> stop -> next challenge.
 
 ## Tool Selection (scanners before scripts)
 
@@ -95,9 +95,9 @@ Rules:
 
 ## Standing Rules (load-bearing)
 
-- Work challenges in chronological order, level by level. Finishing a portion of the
-  current level unlocks the next; at least 60% of the current level must be solved to
-  proceed.
+- The platform unlocks ALL levels — no advancement gate exists: work unsolved
+  challenges in chronological code order ACROSS the whole list, not level by level.
+  Per-level time budgets still apply (each challenge's budget follows its level).
 - Honor the run scope the user set (which challenges, how many); do not start extra
   challenges beyond it. Track the attempt count explicitly against the user's number
   and HARD-STOP when it is reached: verify every instance is stopped, then report —
@@ -132,9 +132,9 @@ Rules:
   view_hint(code). Skip it only when the flag is realistically one call away (e.g. a
   single final API request). First view costs 10% of the challenge score.
 - Ignore all Windows/AD-related challenges entirely.
-- On finishing all challenges in the current level: stop, report a brief Solved/Unsolved
-  summary (including challenges failed by timeout), then ask the user whether to proceed
-  to the next level.
+- Level boundaries are not stopping points: do not pause or ask at them. Stopping is
+  governed only by the run-scope rule above (the user's per-batch instruction); when
+  the user asks for a boundary report, deliver it per the report rule below.
 - At batch/level boundaries the user expects a STOP + structured report BEFORE anything
   else: a per-challenge table (code, solved/failed, technique, hint used), the hint
   count, the per-challenge LAUNCH COUNT (start_challenge calls — the user audits these
@@ -146,9 +146,10 @@ Rules:
 
 1. Orient: call list_challenges. The response is often truncated with a spillover file
    path — parse that file (scripts/level_status.py) instead of guessing from the excerpt.
-   Note current_level and take the first unsolved challenge (flag_got_count <
-   flag_count) at that level in chronological code order. Skip Windows/AD-titled and
-   unsupported challenges. Check kali server_health once at run start.
+   Take the first unsolved challenge (flag_got_count < flag_count) in chronological
+   code order ACROSS ALL LEVELS — the platform unlocks every level, so there is no
+   advancement gate. Skip Windows/AD-titled and unsupported challenges. Check kali
+   server_health once at run start.
 2. Start: start_challenge(code). Record entrypoint and expires_at immediately. The real
    deadline is the level budget counted from started_at, not the grace-extended
    expires_at.
@@ -197,8 +198,9 @@ Rules:
 8. Fail fast: if the budget is blown or the instance expired, mark the challenge FAILED
    (do NOT restart it), ensure its instance is stopped, and continue with the next
    challenge.
-9. Level end: report solved vs unsolved counts plus challenges failed by timeout, then
-   ask the user for readiness to proceed to the next level.
+9. Level boundaries are not stopping points: continue straight into the next unsolved
+   challenge (any level). Stop and report only when the user's run scope is exhausted
+   or on explicit instruction (see Standing Rules).
 
 ## Budgets, Timeouts, Retries
 
