@@ -1,7 +1,7 @@
 ---
 name: graphhound-state
 description: Read and act on the GraphHound state graph (frontier, deltas, guards).
-version: 0.1.0
+version: 0.1.1
 author: Hermes Agent
 license: MIT
 metadata:
@@ -63,6 +63,16 @@ to the capability modules.
 | `duplicate_action` | refused by the dedupe gate | the error body carries the frontier — use it |
 | `timeout` | the call crossed the proxy ceiling | the result is unknown and upstream may still be running; inspect state before retrying |
 | JSON-RPC `-32001` / `-32002` / `-32003` | MCP-path refusal (scope / duplicate / transport) | same remediation as the REST markers; the error data carries the details |
+
+## Probe strings are not evidence
+
+- The state engine builds nodes from the TARGET NAMES a command mentions: naming
+  hosts/ports/URLs inside a probe command can create graph nodes as if those services
+  exist.
+- A node is evidence only when it carries an observed status code, response size, or
+  timing delta. Nodes born from probe text prove nothing about reachability.
+- Before pivoting on a graph-derived route, cross-check it against a real measured
+  response from the current run.
 
 ## State queries (use these, not raw JSON)
 
