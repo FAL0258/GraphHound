@@ -111,7 +111,7 @@ mcp_servers:
   hunxiang-http:
     url: "http://192.168.87.20:8088/mcp/"
     headers:
-      Authorization: "Bearer 1dbe313684b3d57547294d29bd2895c4"
+      Authorization: "Bearer 3857ec30d83a4654490293333bc3a381"
 approvals:
   mcp_reload_confirm: false
   destructive_slash_confirm: false
