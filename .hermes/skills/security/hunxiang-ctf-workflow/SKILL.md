@@ -1,7 +1,7 @@
 ---
 name: hunxiang-ctf-workflow
 description: "Orchestrate hunxiang CTF runs: levels, instances, reporting."
-version: 0.2.3
+version: 0.2.4
 author: Hermes Agent
 license: MIT
 metadata:
@@ -101,7 +101,10 @@ Rules:
 - Honor the run scope the user set (which challenges, how many); do not start extra
   challenges beyond it. Track the attempt count explicitly against the user's number
   and HARD-STOP when it is reached: verify every instance is stopped, then report —
-  do not roll into the next challenge while awaiting instruction.
+  do not roll into the next challenge while awaiting instruction. When the
+  requested count exceeds the challenges remaining in the current list, run
+  what exists and surface the shortfall in the report rather than pulling
+  from a sibling series unilaterally.
 - Hard budget per challenge attempt: Level 1 = 15 min, Level 2 = 20 min, Level 3 = 25 min.
   The instance auto-terminates at budget + 5 min grace (e.g. Level 2 closes at 25 min
   total).
@@ -155,7 +158,36 @@ Rules:
    discovery through the server-side kali tools (gobuster_scan with -t 50; ffuf via
    execute_command for payload/param fuzzing) — hand-rolled Python request loops are for
    targeted probes only.
-4. Exploit with kali tooling or custom scripts. Switch vectors after ~5 minutes without
+4. Load the matching technique module(s) from the `pentest-skill` knowledge base AFTER
+   recon — never before: recon establishes the concrete surface (framework, endpoints,
+   auth shape, error behavior) that decides WHICH module applies. Load with
+   skill_view(name='pentest-skill', file_path='references/<module>.md'):
+   - cache layer headers (Via/X-Cache/Age) observed -> technique-cache-poisoning.md
+   - SQL error / interpolation signal -> technique-sqli.md; a keyword-blocking WAF
+     observed -> add technique-waf-evasion.md; PostgreSQL + file-read rights ->
+     add technique-pg-file-exfil.md
+   - limited-stock/double-spend wording or a non-atomic check-then-act flow ->
+     technique-race-condition.md
+   - GraphQL endpoint observed -> technique-graphql.md
+   - SAML endpoints (metadata XML, ACS, IdP login) observed -> technique-saml.md
+   - WebSocket/socket.io port observed -> technique-websocket-fintech.md
+   - SSRF/url-fetch feature observed -> technique-ssrf.md (+ technique-redis-gopher.md
+     when gopher:// is an accepted scheme)
+   - file/path params or upload surfaces -> technique-file-and-lfi.md
+   - signed-session or opaque-token cookies -> technique-session-forgery.md
+   - PRNG/time-seeded reset or recovery tokens -> technique-prng-tokens.md
+   - __proto__-accepting merge endpoints -> technique-prototype-pollution.md
+   - the flag is absent after the intended vector succeeded ->
+     technique-instance-hardening.md (proof standard + defect classification)
+   Load at most 1-2 modules per challenge (the most specific first); recon facts beat
+   module guesses. Do not load modules speculatively for classes the recon does not
+   support.
+   This observe-then-load rule is the GENERAL pentest methodology, not a CTF rule: the
+   same procedure lives in `pentest-skill` (references/technique-recon.md, "Recon
+   BEFORE technique selection") and applies to ANY pentest engagement — the workflow
+   only restates it for challenge runs.
+4. Exploit with kali tooling or custom scripts (technique module loaded in the prior
+   step guides payload shapes). Switch vectors after ~5 minutes without
    new information.
 5. Hint checkpoint: when <50% of the time budget remains, call view_hint(code) unless the flag
    is one call away (see Standing Rules).
@@ -227,6 +259,11 @@ Rules:
   challenges: "I already have 1 of 3 flags and the pivot is staged, one more launch gets
   flag 2" is still a restart and still forbidden — the attempt closed when the first
   instance ended, and captured flags stay credited while unclaimed ones are forfeit.
+- In a RESUMED session, reconcile the attempt ledger BEFORE launching:
+  scan prior batch reports (staging report files) and session history for
+  already-attempted codes. list_challenges shows solved counts but NOT
+  attempted-unsolved state — launching a challenge that a prior session
+  already attempted breaks the one-attempt rule even across sessions.
 - Skipping the hint checkpoint is the historical failure mode: past runs never called
   view_hint at all. At <50% budget remaining, take the hint unless one call from the flag.
 - Recover ALREADY-VIEWED hint text from session history before re-calling
@@ -429,13 +466,26 @@ Rules:
   the report with the achieved state documented, release the instance, and
   move on. A level can contain several defect challenges; do not spend the
   remaining window re-deriving the same conclusion.
-- Session continuity across MCP outages: the Kali MCP API server can go
-  down mid-session (HTTP timeouts on every execute_command call). When
-  this happens, stop the current challenge instance, note the state, and
-  continue when the API recovers. Challenges that were started but not
-  interacted with due to the outage count as ATTEMPTED (the instance was
-  launched and stopped) but should be flagged as "blocked by
-  infrastructure" in the report.
+- Session continuity across MCP outages: the Kali execution backend can DIE
+  (connection refused) or HANG (TCP connects but never answers — read timeouts
+  on every call at the client's full timeout budget, ~285s each). A hang does
+  not self-heal; only a human restart of the backend server process fixes it.
+  When this happens: stop any running challenge instance, note the state, and
+  ask the operator to restart (one command, backends usually live in a local
+  checkout and take <10s to relaunch). If the operator is away, do NOT spam
+  probes — each hung probe burns the full client timeout; poll sparsely and
+  use the outage productively instead:
+  * pre-write recon/exploit scripts for the whole upcoming batch
+    (parameterized by port, read from the saved challenge-list spill),
+  * extract challenge descriptions from the saved list spill (split the
+    single-line JSON with a generic replace-all patch, then read per-line),
+  * verify scripts lint clean via write_file's auto syntax check.
+  When the backend recovers, launch the batch immediately — pre-staged
+  scripts turn recovery into instant progress.
+- Challenges that were started but not interacted with due to the outage
+  count as ATTEMPTED (the instance was launched and stopped) but should be
+  flagged as "blocked by infrastructure" in the report; re-attempt them
+  when execution is restored.
 - Batch pacing across 10+ challenges: do not burn the full budget on the
   first challenge. If the first 2-3 challenges in a batch are defects or
   blocked, the remaining challenges in the batch have less total time —
