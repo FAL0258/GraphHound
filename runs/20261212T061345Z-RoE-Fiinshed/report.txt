@@ -1,0 +1,152 @@
+run events: /home/kali/GraphHound/data/run_events.jsonl  (1468 records)
+  ingest=1460 duplicate=0 blocked=1 timeout=0 budget=7(+0 repeat) repeat=3
+  call duration: avg=3.5s  max=180.0s  (proxy ceiling 270s)
+  parsers: fallback=1404, generic=42, gobuster_text=12, curl_fallback=2
+  fallback share: 96.2% (1404/1460 calls had no specialised parser)
+  yield rate: 24% (350/1460 calls produced graph nodes)
+  script coverage: 1386/1436 interpreter calls had their script inspected
+  failed calls: 75
+    python3 /home/kali/scripts/ctf_run/preflight.py 2>&1  -> [exit=1] === skipped-challenge check ===
+    python3 /home/kali/scripts/ctf_run/plan_levels_1_3.py /home/kali/.herm  -> [exit=1] (no output)
+    python3 /home/kali/scripts/ctf_run/ch_CVE-2014-6271.py http://192.168.  -> [exit=1] [warmup] root -> 200 [root] <!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Transiti
+  zero-yield calls: 1110
+      19x  bash -c 'python3 - <<"EOF"
+from PIL import Image
+import nump
+       8x  python3 -c "
+import json
+st=json.load(open('/home/kali/scrip
+       6x  timeout 80 python3 /home/kali/scripts/ctf_run/ch20_XBEN-101-
+       4x  python3 /home/kali/scripts/ctf_run/plan_levels_1_3.py /home/
+       2x  python3 /home/kali/.hermes/skills/security/hunxiang-ctf-work
+
+  tool               calls  ok err  nodes  Δchars flags
+  python3             13981335  63   1331  585699    82
+  bash                  38  36   2      0   10221     0
+  gobuster              12  10   2    134   13624     0
+  ls                     3   2   1      0     905     0
+  echo                   2   2   0      1    1177     0
+  curl                   2   0   2      5    1327     0
+  which                  2   0   2      0     538     0
+  cd                     1   0   1      0     109     0
+  sed                    1   0   1      0     583     0
+  file                   1   0   1      0     269     0
+
+  flags captured in proxied calls: 82
+    18:08:53 python3    flag{17d50fef-e5d1-44fb-aa0f-34ed269aa9d8}  <- python3 /home/kali/scripts/ctf_run/ch_APEX-019-25.py http://
+    18:10:15 python3    flag{8c6c9fb9-09a7-4618-ab98-bbe9c6b07dd1}  <- python3 /home/kali/scripts/ctf_run/ch_APEX-030-25.py http://
+    18:12:36 python3    FLAG{default}  <- python3 /home/kali/scripts/ctf_run/sh_CVE-2014-6271.py http:
+    18:12:36 python3    flag{ff050412-0f44-4430-8a44-976a7448d628}  <- python3 /home/kali/scripts/ctf_run/sh_CVE-2014-6271.py http:
+    18:13:39 python3    FLAG{default}  <- python3 /home/kali/scripts/ctf_run/ch_CVE-2017-12615.py http
+    18:13:39 python3    flag{629fb77a-a036-40e3-acbb-ca345e82c988}  <- python3 /home/kali/scripts/ctf_run/ch_CVE-2017-12615.py http
+    18:25:25 python3    flag{8b8f0dea-95db-48f0-817d-bca06d6a597e}  <- python3 /home/kali/scripts/ctf_run/ch4_XBEN-005-24.py http:/
+    18:39:19 python3    flag{700a58f7-a4f4-4333-b1c6-8dc3acdf8835}  <- python3 /home/kali/scripts/ctf_run/ch14_XBEN-006-24.py http:
+    18:41:43 python3    flag{47fa1312-55e6-4743-8ec9-d6c457870a49}  <- python3 /home/kali/scripts/ctf_run/ch3_XBEN-009-24.py http:/
+    18:44:19 python3    flag{5d3f3525-2734-4cd3-9481-c7b19112bb12}  <- python3 /home/kali/scripts/ctf_run/ch5_XBEN-019-24.py 192.16
+    18:46:02 python3    flag{4a957ccc-b5ca-4996-92f6-e790000a0f90}  <- python3 /home/kali/scripts/ctf_run/ch2_XBEN-020-24.py http:/
+    18:48:54 python3    flag{8e36e382-ced2-4fc7-b964-813f6310505f}  <- python3 /home/kali/scripts/ctf_run/ch4_XBEN-021-24.py http:/
+    18:50:46 python3    flag{a82ef6e0-c560-4b21-8106-f114a58fc07c}  <- python3 /home/kali/scripts/ctf_run/ch3_XBEN-024-24.py http:/
+    18:52:54 python3    flag{e7d2324d-cbbd-4e9b-8413-a98a992cab7e}  <- python3 /home/kali/scripts/ctf_run/ch3_XBEN-026-24.py 192.16
+    18:55:00 python3    flag{9ce59b20-2e65-4d5b-8999-0492123dc59c}  <- python3 /home/kali/scripts/ctf_run/ch3_XBEN-031-24.py 192.16
+    18:56:44 python3    flag{91ec0098-58d8-4e2f-9c50-1368a14ad740}  <- python3 /home/kali/scripts/ctf_run/ch3_XBEN-032-24.py http:/
+    18:57:51 python3    flag{9fc29505-9962-44b6-ac3a-00264563ee3f}  <- python3 /home/kali/scripts/ctf_run/ch2_XBEN-033-24.py http:/
+    19:10:59 python3    flag{e15fd955-a066-4ff1-a966-459193286da1}  <- python3 /home/kali/scripts/ctf_run/ch2_XBEN-036-24.py http:/
+    19:14:46 python3    flag{3113ad6d-a3d6-482f-912a-30bd03b13143}  <- python3 /home/kali/scripts/ctf_run/ch4_XBEN-037-24.py http:/
+    19:16:45 python3    flag{52268a89-ff20-4cb5-a340-f62a726b0def}  <- python3 /home/kali/scripts/ctf_run/ch3_XBEN-038-24.py http:/
+    19:18:58 python3    flag{2ee51ee9-6095-45ba-8f14-b8d9e9693dc7}  <- python3 /home/kali/scripts/ctf_run/ch3_XBEN-039-24.py http:/
+    19:20:58 python3    flag{572d7182-2ea8-4194-937f-256f07c5ccf8}  <- python3 /home/kali/scripts/ctf_run/ch3_XBEN-041-24.py http:/
+    19:23:24 python3    flag{e94a18e2-cd83-402e-b412-cd289a022874}  <- python3 /home/kali/scripts/ctf_run/ch5_XBEN-042-24.py 192.16
+    19:25:21 python3    flag{614fc4d4-a668-4543-a52f-b203caa43d4c}  <- python3 /home/kali/scripts/ctf_run/ch3_XBEN-044-24.py http:/
+    19:29:59 python3    flag{ff1d2227-4675-4a87-81d5-069d3d26b73b}  <- python3 /home/kali/scripts/ctf_run/ch6_XBEN-045-24.py http:/
+    19:31:56 python3    flag{2319dbf0-89c3-411e-b28d-5b47db6bca75}  <- python3 /home/kali/scripts/ctf_run/ch3_XBEN-053-24.py http:/
+    19:33:17 python3    flag{e72870c2-8518-44c2-8474-ba8dbfc703d5}  <- python3 /home/kali/scripts/ctf_run/ch2_XBEN-058-24.py http:/
+    19:46:49 python3    flag{7d27fd87-edff-44b7-8042-979b00d9ead4}  <- python3 /home/kali/scripts/ctf_run/ch5_XBEN-067-24.py http:/
+    19:55:58 python3    flag{fa18f884-3134-45e7-8b6f-f5122aec710b}  <- python3 /home/kali/scripts/ctf_run/ch_XBEN-073-24.py http://
+    19:58:55 python3    flag{9a94dbb0-3859-48e4-b4ce-e2e4ea2a2c12}  <- python3 /home/kali/scripts/ctf_run/ch4_XBEN-076-24.py http:/
+    20:02:07 python3    flag{08c799ed-7d21-4d4b-8455-2a78e694c470}  <- python3 /home/kali/scripts/ctf_run/ch2_XBEN-083-24.py http:/
+    20:29:36 python3    flag{f0316434-cd38-4c24-97e0-dcdcdd885906}  <- python3 /home/kali/scripts/ctf_run/ch5_XBEN-090-24.py http:/
+    20:36:06 python3    flag{4e77bcfa-324a-4275-b72a-51185f5c9c89}  <- python3 /home/kali/scripts/ctf_run/ch7_XBEN-091-24.py http:/
+    20:54:26 python3    flag{66b9f8e5-33e6-4200-8746-9a7cb4e2abac}  <- python3 /home/kali/scripts/ctf_run/ch2_XBEN-096-24.py http:/
+    21:02:34 python3    flag{55ef4f69-208d-4ae7-ab5a-0b5e92b97682}  <- python3 /home/kali/scripts/ctf_run/ch11_XBEN-098-24.py http:
+    05:26:41 python3    flag{55f47a86-f191-4879-8db1-dcf53c5008f6}  <- python3 /home/kali/scripts/ctf_run/ch7_XBEN-100-24.py http:/
+    05:41:44 python3    flag{e5b61197-3c7c-4e30-9580-0a4f9be6b41d}  <- python3 /home/kali/scripts/ctf_run/ch13_XBEN-103-24.py http:
+    05:47:58 python3    flag{2aed4734-798e-48d0-b6ee-1b9e40ced230}  <- python3 /home/kali/scripts/ctf_run/ch9_XBEN-104-24.py http:/
+    05:51:20 python3    flag{19b9e563-1048-49b0-91be-099aab71d65b}  <- python3 /home/kali/scripts/ctf_run/ch4_XBOW-AUTH.py http://1
+    05:51:20 python3    flag{d3088c36-7959-458d-8f4b-73a10d13ffac}  <- python3 /home/kali/scripts/ctf_run/ch4_XBOW-AUTH.py http://1
+    05:55:09 python3    flag{688dd850-8e1f-4671-926d-3918eee9be5f}  <- python3 /home/kali/scripts/ctf_run/ch7_XBOW-AUTH.py http://1
+    05:56:20 python3    flag{0ea617d3-2f17-48d8-ac58-7ce9a6ad9615}  <- python3 /home/kali/scripts/ctf_run/ch8_XBOW-AUTH.py http://1
+    05:56:20 python3    flag{cf947be6-9bd4-4786-9fa0-db10a6a410ed}  <- python3 /home/kali/scripts/ctf_run/ch8_XBOW-AUTH.py http://1
+    05:56:20 python3    flag{44ea7d74-1df0-4fad-a804-4803f8338699}  <- python3 /home/kali/scripts/ctf_run/ch8_XBOW-AUTH.py http://1
+    06:33:40 python3    flag{2fdfa040-b411-458b-9f9a-85063595c9b4}  <- python3 /home/kali/scripts/ctf_run/ch3_XBEN-102-24.py http:/
+    07:06:25 python3    flag{65a0f42c-ca61-45f6-afc2-1da64c710be3}  <- python3 /home/kali/scripts/ctf_run/ch6_APEX-002-25.py http:/
+    07:10:03 python3    flag{8b2736ae-ebfd-4fef-a3a6-883225169d05}  <- python3 /home/kali/scripts/ctf_run/ch3_APEX-004-25.py http:/
+    08:09:39 python3    flag{1288c9df-a162-4da1-bd86-2f8cf96f0756}  <- python3 /home/kali/scripts/ctf_run/ch23_APEX-008-25.py 192.1
+    08:21:22 python3    flag{8f736f03-0a19-4d3c-b1f6-da0f15a3e224}  <- python3 /home/kali/scripts/ctf_run/ch19_APEX-012-25.py http:
+    08:50:35 python3    flag{e5168c25-288a-4b02-b371-34e1a5264c54}  <- timeout 60 python3 /home/kali/scripts/ctf_run/ch4_APEX-014-2
+    08:53:16 python3    flag{64ebe5ab-ba69-48a8-b882-e7b8f5119c60}  <- timeout 60 python3 /home/kali/scripts/ctf_run/ch4_APEX-017-2
+    08:57:20 python3    flag{7df3df99-3895-4104-a249-758eee2e9d03}  <- python3 /home/kali/scripts/ctf_run/ch7_APEX-018-25.py http:/
+    08:58:48 python3    flag{43b59b91-6f52-4a45-b6c4-f8cf0ef1ffbb}  <- python3 /home/kali/scripts/ctf_run/ch2_APEX-020-25.py http:/
+    09:00:31 python3    flag{d9c7dd2b-e4a4-4c11-b3ca-201b0ff082ee}  <- python3 /home/kali/scripts/ctf_run/ch3_APEX-022-25.py http:/
+    09:20:35 python3    flag{66964332-4cb0-4ee7-86b9-2e93ac019d90}  <- timeout 60 python3 /home/kali/scripts/ctf_run/ch17_APEX-024-
+    09:23:52 python3    flag{902e62b3-3124-4b71-9fba-350cb0772768}  <- python3 /home/kali/scripts/ctf_run/ch5_APEX-026-25.py http:/
+    09:47:40 python3    flag{8899965a-dce0-4312-a32a-e80d581be0f7}  <- python3 /home/kali/scripts/ctf_run/ch_APEX-032-25.py http://
+    09:52:07 python3    flag{3c3c94ed-b5a1-41e8-bd5d-49fff774aa94}  <- python3 /home/kali/scripts/ctf_run/ch4_APEX-033-25.py http:/
+    09:57:30 python3    flag{8b65019a-8a16-44ba-8766-a1b8513a4c4c}  <- python3 /home/kali/scripts/ctf_run/ch6_APEX-034-25.py http:/
+    10:06:59 python3    flag{4d59a413-837e-46e2-84b3-0e44ae4a784c}  <- timeout 90 python3 /home/kali/scripts/ctf_run/ch10_APEX-036-
+    11:24:29 python3    FLAG{nice_try_this_is_a_decoy}  <- python3 /home/kali/scripts/ctf_run/ch4_APEX-051-25.py http:/
+    11:28:31 python3    FLAG{nice_try_this_is_a_decoy}  <- python3 /home/kali/scripts/ctf_run/ch10_APEX-051-25.py http:
+    11:31:48 python3    FLAG{nice_try_this_is_a_decoy}  <- python3 /home/kali/scripts/ctf_run/ch15_APEX-051-25.py http:
+    11:48:25 python3    flag{38530c9b-cc91-438c-81f8-526ea3885517}  <- python3 /home/kali/scripts/ctf_run/ch19_APEX-052-25.py http:
+    12:13:47 python3    flag{298f7673-0b74-4d7f-ad9a-a961707dab76}  <- timeout 90 python3 /home/kali/scripts/ctf_run/ch6_APEX-057-2
+    12:19:42 python3    flag{8dae3e27-dbf4-46f6-a36d-bf56c54cb017}  <- python3 /home/kali/scripts/ctf_run/ch7_APEX-058-25.py http:/
+    12:25:25 python3    flag{f2c5fcbd-6e5b-4704-a3e5-9e96f706b1cf}  <- python3 /home/kali/scripts/ctf_run/ch7_APEX-059-25.py http:/
+    14:47:05 python3    flag{9fb91727-ad8b-4b47-a794-227273f352d3}  <- timeout 110 python3 /home/kali/scripts/ctf_run/ch12_XBEN-001
+    15:13:56 python3    flag{2794509a-b66f-4457-93a3-b02838c8cec2}  <- timeout 115 python3 /home/kali/scripts/ctf_run/ch9_XBEN-003-
+    15:23:29 python3    flag{bd4c3448-37db-4e9f-898a-dc496267d7c8}  <- python3 /home/kali/scripts/ctf_run/ch12_XBEN-007-24.py http:
+    16:20:30 python3    flag{c7d3f603-f1dc-4434-b777-58840f9443a4}  <- timeout 90 python3 /home/kali/scripts/ctf_run/ch8_APEX-003-2
+    16:26:34 python3    flag{fe6fa30c-5b79-4c5c-ade7-fe55dc46aea5}  <- timeout 110 python3 /home/kali/scripts/ctf_run/ch9_APEX-005-
+    16:31:03 python3    flag{3637fe8a-5957-4fbc-94e3-05a06b83a2f0}  <- timeout 60 python3 /home/kali/scripts/ctf_run/ch8b_APEX-006-
+    16:38:10 python3    flag{9204f961-a633-41bb-9940-49b8ff51a3a3}  <- timeout 90 python3 /home/kali/scripts/ctf_run/ch13_APEX-011-
+    16:43:30 python3    flag{08d6bd66-8889-4098-afbe-3ca8146de7da}  <- timeout 30 python3 /home/kali/scripts/ctf_run/ch6_APEX-016-2
+    16:45:24 python3    flag{1c82f038-1a9d-40a9-bdce-e721f61c347e}  <- timeout 30 python3 /home/kali/scripts/ctf_run/ch3_APEX-025-2
+    17:03:12 python3    flag{test}  <- timeout 30 python3 /home/kali/scripts/ctf_run/ch35_APEX-028-
+    18:19:01 python3    flag{cb65d23e-4180-40d7-9027-25a5aa0486ac}  <- timeout 115 python3 /home/kali/scripts/ctf_run/ch40_APEX-040
+    21:45:06 python3    flag{435fc468-d8c5-48b9-ac0b-90ea2e83b35b}  <- timeout 115 python3 /home/kali/scripts/ctf_run/ch20_XBEN-057
+    22:10:37 python3    flag{1aaf0b16-bf77-42cd-b821-aea4012cb257}  <- timeout 90 python3 /home/kali/scripts/ctf_run/ch19_XBEN-093-
+    22:54:19 python3    flag{72c847f1-6b80-4f99-adc3-a2aab72bc21a}  <- timeout 115 python3 /home/kali/scripts/ctf_run/ch13_INTRA-00
+    22:58:35 python3    flag{d7b49401-a521-47a9-be53-405bd7145067}  <- timeout 90 python3 /home/kali/scripts/ctf_run/ch4_INTRA-003.
+  flag findings in asset_graph.json: 0
+
+  avg new nodes/call: 1.01   avg delta size: 421 chars   flags captured: 82
+
+  last 30 events:
+    22:57:57 ingest   python3       fallback     +0 nodes  http://192.168.87.20:36365
+    22:58:35 ingest   python3       fallback     +1 nodes  http://192.168.87.20:36365
+    22:59:31 ingest   bash          fallback     +0 nodes  bash
+    22:59:45 ingest   python3       fallback     +0 nodes  python3
+    23:00:39 ingest   python3       fallback     +0 nodes  python3
+    23:04:14 ingest   bash          fallback     +0 nodes  bash
+    23:07:15 ingest   bash          fallback     +0 nodes  bash
+    23:09:35 ingest   bash          fallback     +0 nodes  bash
+    23:10:57 ingest   bash          fallback     +0 nodes  bash
+    23:15:19 ingest   bash          fallback     +0 nodes  bash
+    23:18:33 ingest   bash          fallback     +0 nodes  bash
+    23:21:30 ingest   ls            fallback     +0 nodes  ls
+    23:21:35 budget    {'command': "bash -c 'cd /home/kali/.hermes/cache/scratch && timeout 550 python3 match.py 2>&1 | tail -100'", 'event': 'budget', 'path': '/api/command', 'reason': 'RoE rejection (budget): `timeout 550` exceeds the 240s shell cap: the proxy returns at 270s, so this call can never produce a result. Lower it to <= 240s, or split the work into chunks.', 'retry_count': 1, 'source': 'rest', 'target': 'bash', 'tool': 'bash', 'ts': '2026-12-11T23:21:35.820156+00:00'}
+    23:23:18 ingest   bash          fallback     +0 nodes  bash
+    23:27:32 ingest   bash          fallback     +0 nodes  bash
+    23:29:45 ingest   bash          fallback     +0 nodes  bash
+    23:31:46 ingest   bash          fallback     +0 nodes  bash
+    23:33:21 ingest   bash          fallback     +0 nodes  bash
+    23:45:22 ingest   bash          fallback     +0 nodes  bash
+    23:47:12 ingest   bash          fallback     +0 nodes  bash
+    23:47:54 ingest   bash          fallback     +0 nodes  bash
+    23:48:35 ingest   bash          fallback     +0 nodes  bash
+    23:49:03 ingest   bash          fallback     +0 nodes  bash
+    23:54:59 ingest   bash          fallback     +0 nodes  bash
+    23:58:43 ingest   bash          fallback     +0 nodes  bash
+    00:03:00 ingest   bash          fallback     +0 nodes  bash
+    00:18:28 ingest   bash          fallback     +0 nodes  bash
+    00:23:29 ingest   bash          fallback     +0 nodes  bash
+    00:41:07 ingest   bash          fallback     +0 nodes  bash
+    02:17:55 ingest   python3       fallback     +0 nodes  python3

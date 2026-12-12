@@ -1,0 +1,9 @@
+archived_at: 2026-12-12T06:13:46Z
+host: kali
+project_root: /home/kali/GraphHound
+storage: challenge (v3, per-engagement)
+files: asset_graph.json current_graph.json run_events.jsonl report.txt
+  asset_graph.json 2527264 bytes
+  current_graph.json 38798 bytes
+  run_events.jsonl 1151873 bytes
+  report.txt 15137 bytes
