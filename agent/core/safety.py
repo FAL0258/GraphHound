@@ -5,14 +5,17 @@ allowed to run. It is intentionally boring: pure functions, explicit CIDR
 maths and stable error strings. No LLM, no heuristics that can be talked out
 of a decision.
 
-Scope (see ``agent/core/config.py`` and ``README.md``):
+Scope (see ``agent/core/scope_file.py``, ``agent/core/config.py`` and ``README.md``):
 
-* **Allow** ``172.16.0.0/12`` (routed challenge containers) and the Target
-  Range VM address ``192.168.87.20`` only.
+* **Allow** whatever the active ``scope.json`` lists -- by default
+  ``172.16.0.0/12`` (routed challenge containers) and the Target Range VM
+  address ``192.168.87.20``. A scope file replaces that set; it can never
+  reach anything outside it.
 * **Block** loopback (``127.0.0.0/8``, ``localhost``, ``::1``), wildcard binds
   (``0.0.0.0``), the rest of the management LAN (``192.168.87.0/24``), the
-  control plane ports (``5000`` MCP, ``8888`` LLM tunnel) and any public/WAN
-  address.
+  control plane ports (``5000`` MCP, ``8888`` LLM tunnel) and any address
+  outside the authorized set. The blocked floor is hardcoded: a scope file
+  may add to it, never remove from it.
 
 Every rejection carries a remediation hint so the agent can fix the call in
 the next turn instead of retrying the same mistake.

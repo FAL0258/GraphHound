@@ -1,10 +1,14 @@
 """Central configuration for the GraphHound RoE proxy / graph engine.
 
-Contains only deterministic constants: subnet boundaries, filesystem paths,
+Contains the deterministic constants: subnet boundaries, filesystem paths,
 the timeout hierarchy, and prompt-context (Top-K) budgets.
 
-Nothing in this module performs I/O or imports project code, so it is safe to
-import from tests, the MCP proxy, the graph engine and CLI helpers alike.
+The authorized target set is the one input that changes per engagement, so it
+is read from an optional ``scope.json`` (see ``agent/core/scope_file.py``) at
+import time -- one file read, no other I/O, and the shipped lab defaults apply
+when the file is absent. Nothing else here imports project code or performs
+I/O, so it stays safe to import from tests, the MCP proxy, the graph engine
+and CLI helpers alike.
 """
 
 from __future__ import annotations
@@ -13,6 +17,8 @@ import ipaddress
 import os
 from pathlib import Path
 from typing import Final
+
+from agent.core import scope_file
 
 # ---------------------------------------------------------------------------
 # Paths
@@ -35,16 +41,16 @@ CHALLENGE_CIDR: Final[str] = "172.16.0.0/12"
 TARGET_VM_IP: Final[str] = "192.168.87.20"
 TARGET_VM_CIDR: Final[str] = f"{TARGET_VM_IP}/32"
 
-#: Everything a scan is allowed to touch.
-ALLOWED_TARGET_CIDRS: Final[tuple[str, ...]] = (CHALLENGE_CIDR, TARGET_VM_CIDR)
+#: Everything a scan is allowed to touch when no ``scope.json`` is present.
+DEFAULT_ALLOWED_TARGET_CIDRS: Final[tuple[str, ...]] = (CHALLENGE_CIDR, TARGET_VM_CIDR)
 
 #: Management LAN shared by the Agent VM, Target VM and the hypervisor host.
 MGMT_SUBNET: Final[str] = "192.168.87.0/24"
 AGENT_VM_IP: Final[str] = "192.168.87.10"
 HOST_BRIDGE_IP: Final[str] = "192.168.87.1"
 
-#: Networks that must never be scanned, even though they are "private".
-BLOCKED_CIDRS: Final[tuple[str, ...]] = (
+#: Hardcoded block floor. A ``scope.json`` may ADD to it, never remove from it.
+HARD_BLOCKED_CIDRS: Final[tuple[str, ...]] = (
     "0.0.0.0/8",  # "this network" / wildcard binds
     "127.0.0.0/8",  # loopback: hits the Agent VM itself, not the challenge
     "169.254.0.0/16",  # link-local / cloud metadata
@@ -73,9 +79,9 @@ BLOCKED_HOSTNAMES: Final[frozenset[str]] = frozenset(
     }
 )
 
-#: Hostnames that are explicitly resolvable into the lab (kept empty by default:
-#: the air-gapped range is addressed by IP, so an empty set is the safe default).
-ALLOWED_HOSTNAMES: Final[frozenset[str]] = frozenset({"hunxiang-lab", "target-vm"})
+#: Shipped default of hostnames resolvable into the lab (kept narrow: the
+#: air-gapped range is addressed by IP, so this set only names the lab itself).
+DEFAULT_ALLOWED_HOSTNAMES: Final[frozenset[str]] = frozenset({"hunxiang-lab", "target-vm"})
 
 #: Control-plane ports (kali-server-mcp, LLM reverse tunnel). Never probe them
 #: as "targets": they are the agent's own infrastructure.
@@ -215,6 +221,30 @@ REFUSAL_TAGS: Final[tuple[str, ...]] = (
 BUDGET_ENFORCE: Final[bool] = os.environ.get(
     "GRAPHOUND_ENFORCE_BUDGET", "1"
 ).strip().lower() not in {"0", "false", "no", "off"}
+
+# ---------------------------------------------------------------------------
+# Active Rules of Engagement (scope.json overrides the shipped defaults)
+# ---------------------------------------------------------------------------
+#: ``scope.json`` in the project root, or the path in ``GRAPHOUND_SCOPE_FILE``.
+#: Unset the variable (or set it to ``none``) to fall back to the lab defaults.
+#: A broken file raises at import: the proxy must not start on a guessed scope.
+SCOPE_FILE: Final[Path | None] = scope_file.resolve_scope_path(PROJECT_ROOT)
+SCOPE: Final[scope_file.ScopeSpec] = scope_file.load_scope_file(
+    SCOPE_FILE,
+    default_targets=DEFAULT_ALLOWED_TARGET_CIDRS,
+    default_hostnames=DEFAULT_ALLOWED_HOSTNAMES,
+    hard_blocked_cidrs=HARD_BLOCKED_CIDRS,
+    blocked_hostnames=BLOCKED_HOSTNAMES,
+    management_cidr=MGMT_SUBNET,
+    target_vm_cidr=TARGET_VM_CIDR,
+)
+
+#: Everything a scan may touch -- from ``scope.json`` when present, else defaults.
+ALLOWED_TARGET_CIDRS: Final[tuple[str, ...]] = SCOPE.allowed_targets
+#: Hostnames usable as targets (vhosts are normally reached by IP + Host header).
+ALLOWED_HOSTNAMES: Final[frozenset[str]] = frozenset(SCOPE.allowed_hostnames)
+#: Hardcoded floor plus any ``blocked_targets`` extra from the scope file.
+BLOCKED_CIDRS: Final[tuple[str, ...]] = HARD_BLOCKED_CIDRS + SCOPE.blocked_targets
 
 # ---------------------------------------------------------------------------
 # Pre-parsed network objects (cheap, import once)

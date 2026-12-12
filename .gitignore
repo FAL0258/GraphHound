@@ -242,3 +242,9 @@ data/current_graph.json
 
 # Archived run state (evidence, kept locally)
 runs/
+
+# ---------------------------------------------------------------------------
+# Per-engagement Rules of Engagement (contains target addresses -- run data,
+# not source). Copy scope.example.json to scope.json and edit.
+# ---------------------------------------------------------------------------
+scope.json

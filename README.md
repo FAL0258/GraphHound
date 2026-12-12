@@ -119,6 +119,48 @@ or resets a scope:
 `GRAPHOUND_SCOPE_MODE=instance|host` forces one shape if a range does not fit the rule; a v2
 single-graph file is migrated into a `legacy` engagement the first time challenge mode runs.
 
+### Defining the scope (`scope.json`)
+
+The only input that changes per engagement is the authorized target set. It lives in
+`scope.json` in the project root (gitignored — it names target addresses), read once when
+`agent.core.config` is imported, so restart the proxy to apply an edit.
+
+```bash
+cp scope.example.json scope.json     # example ships the current lab defaults
+$EDITOR scope.json
+python -m agent.core.roe_proxy --mode engagement
+# startup log: scope: targets=10.10.10.5/32 hostnames=box.htb source=scope.json (/…/scope.json)
+```
+
+| Key | Meaning |
+|---|---|
+| `allowed_targets` | **required**, non-empty list of IPs/CIDRs — single hosts as `/32` |
+| `allowed_hostnames` | vhost/lab names usable *as targets*; omit to keep the shipped defaults |
+| `blocked_targets` | optional extra blocks; can only ADD to the hardcoded floor |
+| `engagement` | free label for logs |
+| `note` / `description` / `_comment` | documentation, ignored |
+
+Behaviour, and why it is strict:
+
+* **Replace, never merge.** A scope file is the whole allowlist; the lab ranges disappear
+  unless you list them. Merging would let a stale entry quietly keep a previous
+  engagement's range open.
+* **Fail closed.** Unknown keys (a `allowed_target` typo), bad JSON, an empty list, an
+  invalid CIDR, a wildcard or loopback hostname, or an entry overlapping the blocked floor
+  all raise `ScopeFileError` **at import**: the proxy refuses to start rather than starting
+  wide.
+* **The blocked floor is not configurable.** Loopback, link-local/metadata, multicast and
+  reserved ranges stay blocked, and only the Target Range VM (`192.168.87.20`) may appear
+  from the management LAN — that subnet also carries the agent VM and the hypervisor.
+* **No file = shipped defaults** (`172.16.0.0/12` + `192.168.87.20/32`), so the HunXiang
+  workflow is unaffected. `GRAPHOUND_SCOPE_FILE=<path>` points at another file;
+  `GRAPHOUND_SCOPE_FILE=none` (or empty) ignores the file entirely for one run.
+
+**Vhosts** are attributes of a host node, not scope entries: reach them as
+`http://<target-ip>/` with a `Host:` header and engagement mode correlates them
+(`gobuster vhost` rows are parsed into vhost nodes). Listing a name in
+`allowed_hostnames` is only needed to use the vhost *name itself* as a target URL.
+
 **Port identity.** `ip:port` is not guaranteed to identify a challenge forever — a
 published port may be handed to a later instance. Challenge mode therefore treats each
 instance as a session, with three boundaries, in order:
