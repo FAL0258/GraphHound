@@ -240,3 +240,8 @@ data/*.tmp
 *~
 data/current_graph.json
 
+# ---------------------------------------------------------------------------
+# Per-engagement Rules of Engagement (contains target addresses -- run data,
+# not source). Copy scope.example.json to scope.json and edit.
+# ---------------------------------------------------------------------------
+scope.json

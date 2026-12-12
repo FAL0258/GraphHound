@@ -162,6 +162,8 @@ SSH into the **Agent VM** (`ssh kali@192.168.87.10`) using `tmux` or separate ta
    #                      GRAPHOUND_UPSTREAM_SSE_PATH=/sse
    # Modes:               --mode engagement|challenge   (or GRAPHOUND_MODE)
    # Shape override:      GRAPHOUND_SCOPE_MODE=auto|instance|host
+   # Engagement scope:    scope.json in the project root (see README "Defining the scope")
+   #                      GRAPHOUND_SCOPE_FILE=/path/scope.json | =none for the defaults
    # Legacy switch:       GRAPHOUND_SCOPING=1  (equivalent to --mode challenge)
    ```
 3. **Graph viewer (optional, Tab C):**

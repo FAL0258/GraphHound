@@ -881,6 +881,7 @@ def create_app(
                         config.REFUSAL_ROE: True,
                         "tool": tool_name,
                         "allowed_targets": list(config.ALLOWED_TARGET_CIDRS),
+                        "scope_source": config.SCOPE.source,
                         "target_vm": config.TARGET_VM_IP,
                     },
                 )
@@ -1155,6 +1156,7 @@ def create_app(
                             config.REFUSAL_ROE: True,
                             "tool": tool_name,
                             "allowed_targets": list(config.ALLOWED_TARGET_CIDRS),
+                            "scope_source": config.SCOPE.source,
                             "target_vm": config.TARGET_VM_IP,
                         },
                     ),
@@ -1438,6 +1440,7 @@ def main() -> None:
     )
     proxy_app = create_app(proxy_mode=args.mode)
     logger.info("mode=%s scoping=%s", proxy_app.state.mode, proxy_app.state.scoping)
+    logger.info("scope: %s", config.SCOPE.describe())
     uvicorn.run(proxy_app, host=config.ROE_PROXY_HOST, port=config.ROE_PROXY_PORT)
 
 
