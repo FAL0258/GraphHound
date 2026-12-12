@@ -1,0 +1,68 @@
+run events: /home/kali/GraphHound/data/run_events.jsonl  (90 records)
+  ingest=84 duplicate=0 blocked=6 timeout=0 budget=0(+0 repeat) repeat=0
+  call duration: avg=42.0s  max=180.0s  (proxy ceiling 270s)
+  parsers: fallback=69, gobuster_text=8, nmap_text=5, generic=2
+  fallback share: 82.1% (69/84 calls had no specialised parser)
+  yield rate: 11% (9/84 calls produced graph nodes)
+  script coverage: 40/67 interpreter calls had their script inspected
+  failed calls: 21
+    mkdir -p /home/kali/ctf/10.129.79.12 && cd /home/kali/ctf/10.129.79.12  -> [exit=1] (no output)
+    ping -c 3 -W 2 10.129.79.12  -> [exit=1] PING 10.129.79.12 (10.129.79.12) 56(84) bytes of data. --- 10.129.79.12 ping stat
+    nmap  -> 
+  zero-yield calls: 75
+      12x  python3 /home/kali/ctf/10.129.79.12/probe.py 10.129.79.12 pr
+       7x  gobuster
+       7x  python3 /home/kali/ctf/10.129.79.12/grab.py 10.129.79.12 pre
+       6x  python3 /home/kali/ctf/10.129.79.12/vhsweep.py 10.129.79.12 
+       5x  nmap
+
+  tool               calls  ok err  nodes  Δchars flags
+  python3               41  37   4      0   25732     0
+  bash                  26  23   3     16   11783     0
+  gobuster               8   2   6      1    3108     0
+  nmap                   5   0   5      0     805     0
+  mkdir                  2   1   1      1     292     0
+  ping                   1   0   1      0     161     0
+  for                    1   0   1      0     161     0
+
+  flags captured in proxied calls: 0
+  flag findings in asset_graph.json: 0
+  NOTE: no flag seen by the proxy. If challenges were solved, the flag
+        reached the agent through a non-proxied tool (read_file /
+        write_file / computer_use / hunxiang submit_flag) or a format
+        that detect_flags() does not match - check with
+        python script/flag_check.py --text 'FLAG{...}'
+
+  avg new nodes/call: 0.21   avg delta size: 500 chars   flags captured: 0
+
+  last 30 events:
+    11:40:10 ingest   python3       fallback     +0 nodes  10.129.79.12
+    11:40:52 ingest   python3       fallback     +0 nodes  10.129.79.12
+    11:41:36 ingest   python3       fallback     +0 nodes  10.129.79.12
+    11:45:36 ingest   python3       fallback     +0 nodes  10.129.79.12
+    11:47:42 ingest   bash          fallback     +0 nodes  10.129.79.12
+    11:48:19 BLOCKED   bash          RoE rejection: 'chmod' mutates the agent host or network stack and is never allo
+    11:48:19 ingest   python3       fallback     +0 nodes  10.129.79.12
+    11:48:41 ingest   bash          fallback     +0 nodes  bash
+    11:49:31 ingest   python3       fallback     +0 nodes  10.129.79.12
+    11:49:39 ingest   python3       fallback     +0 nodes  10.129.79.12
+    11:51:56 ingest   python3       fallback     +0 nodes  10.129.79.12
+    11:53:21 ingest   python3       fallback     +0 nodes  10.129.79.12
+    11:55:59 ingest   python3       fallback     +0 nodes  10.129.79.12
+    11:56:19 BLOCKED   bash          RoE rejection: 'chmod' mutates the agent host or network stack and is never allo
+    11:56:35 BLOCKED   cp            RoE rejection: 'cp' mutates the agent host or network stack and is never allowed
+    11:56:57 ingest   python3       fallback     +0 nodes  10.129.79.12
+    11:57:33 ingest   python3       fallback     +0 nodes  10.129.79.12
+    11:58:19 ingest   python3       fallback     +0 nodes  10.129.79.12
+    11:59:57 ingest   python3       fallback     +0 nodes  10.129.79.12
+    12:00:51 BLOCKED   python3       RoE rejection: 'cp' mutates the agent host or network stack and is never allowed
+    12:03:55 ingest   python3       fallback     +0 nodes  10.129.79.12
+    12:05:00 ingest   python3       fallback     +0 nodes  10.129.79.12
+    12:07:50 ingest   python3       fallback     +0 nodes  10.129.79.12
+    12:08:22 ingest   python3       fallback     +0 nodes  10.129.79.12
+    12:12:15 ingest   python3       fallback     +0 nodes  10.129.79.12
+    12:16:47 ingest   python3       fallback     +0 nodes  10.129.79.12
+    12:17:00 ingest   python3       fallback     +0 nodes  10.129.79.12
+    12:17:21 ingest   python3       fallback     +0 nodes  10.129.79.12
+    12:17:56 BLOCKED   python3       RoE rejection: 'systemctl' mutates the agent host or network stack and is never 
+    12:19:41 ingest   python3       fallback     +0 nodes  10.129.79.12
