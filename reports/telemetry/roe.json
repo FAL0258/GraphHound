@@ -1,0 +1,19 @@
+{
+  "epoch": "roe",
+  "label": "RoE-trained",
+  "source": "session usage report, pasted 2026-12-12",
+  "model": "GLM-5.3-Flash-oQ4e",
+  "platform": "local",
+  "sessions": 1,
+  "messages": 285,
+  "tool_calls": 157,
+  "user_messages": 3,
+  "input_tokens": 261963,
+  "output_tokens": 87368,
+  "total_tokens": 16675775,
+  "platform_tokens": 16675408,
+  "avg_msgs_per_session": 285.0,
+  "active_time": null,
+  "active_minutes": null,
+  "cost": "unknown (no pricing data)"
+}

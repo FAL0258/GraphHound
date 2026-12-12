@@ -19,6 +19,8 @@ do not hand-edit this report — fix the CSV and re-run.
 - **Time.** The platform reports a duration only when at least one flag was
   captured; 65 RoE attempts and 92 baseline attempts have no
   recorded duration, so wall-clock totals are floors, not measurements.
+- **Agent effort** (tool calls, messages, tokens) is reported separately in
+  [`engagement-report.md`](engagement-report.md).
 
 ## 1. Headline
 
