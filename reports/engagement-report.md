@@ -72,6 +72,15 @@ Token rate confirms the same shape: 301K/min → 145K/min
 (-52%), i.e. the agent consumed context about half as fast — consistent with
 the message-count collapse in §1 rather than with shorter reasoning.
 
+**The trade is not free, and it is fragile.** The whole 15% wall-clock gain came from doing fewer
+things, not from doing them quicker: per action the RoE epoch took
+119% longer. At its own 43.9s per action, a run
+that needed the baseline's 404 actions would have taken about
+296 min instead of 115 min. So the advantage holds only where the action
+count can be kept low: an engagement that forces breadth (many hosts, many
+vhosts, long brute-force runs) pays the per-action latency without the
+action-count saving, and the clock advantage disappears — or reverses.
+
 ## 4. Interpretation
 
 **The saving is selection, not thrift.** Total tokens per tool call barely moved

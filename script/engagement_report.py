@@ -52,6 +52,10 @@ def saving_pct(old: float, new: float) -> str:
     return f"{(1 - new / old) * 100:.0f}%" if old else "–"
 
 
+def increase_pct(old: float, new: float) -> str:
+    return f"{abs(new / old - 1) * 100:.0f}%" if old else "–"
+
+
 def per(metric: str, epoch: dict, by: str) -> float:
     return epoch[metric] / epoch[by]
 
@@ -103,6 +107,7 @@ def main() -> None:
          f"{r['total_tokens'] - r['platform_tokens']:,}", "–"],
     ]
 
+    hypothetical_minutes = b["tool_calls"] * (r["elapsed_minutes"] * 60 / r["tool_calls"]) / 60
     turns_ratio = r["messages"] / b["messages"]
     density_ratio = per("total_tokens", r, "messages") / per("total_tokens", b, "messages")
     actual_ratio = r["total_tokens"] / b["total_tokens"]
@@ -175,6 +180,15 @@ scripts, scans, waiting on a target-side process), and the run still closed
 Token rate confirms the same shape: {b['total_tokens'] / b['elapsed_minutes'] / 1e3:,.0f}K/min → {r['total_tokens'] / r['elapsed_minutes'] / 1e3:,.0f}K/min
 ({delta_pct(r['total_tokens'] / r['elapsed_minutes'], b['total_tokens'] / b['elapsed_minutes'])}), i.e. the agent consumed context about half as fast — consistent with
 the message-count collapse in §1 rather than with shorter reasoning.
+
+**The trade is not free, and it is fragile.** The whole {saving_pct(b['elapsed_minutes'], r['elapsed_minutes'])} wall-clock gain came from doing fewer
+things, not from doing them quicker: per action the RoE epoch took
+{increase_pct(b['elapsed_minutes'] * 60 / b['tool_calls'], r['elapsed_minutes'] * 60 / r['tool_calls'])} longer. At its own {r['elapsed_minutes'] * 60 / r['tool_calls']:.1f}s per action, a run
+that needed the baseline's {b['tool_calls']} actions would have taken about
+{hypothetical_minutes:.0f} min instead of {r['elapsed_minutes']} min. So the advantage holds only where the action
+count can be kept low: an engagement that forces breadth (many hosts, many
+vhosts, long brute-force runs) pays the per-action latency without the
+action-count saving, and the clock advantage disappears — or reverses.
 
 ## 4. Interpretation
 
