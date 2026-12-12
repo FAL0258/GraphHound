@@ -1,23 +1,23 @@
 #!/usr/bin/env python3
-"""Render reports/engagement-report.md: agent effort vs challenge outcome.
+"""Render reports/engagement-report.md: an HTB box assessment, effort only.
 
-Two inputs, both checked in:
-  reports/telemetry/<epoch>.json   session usage (messages, tool calls, tokens)
-  challenge_record.csv             per-challenge outcome for both epochs
+Terminology (fixed for this repo):
+  engagement = one HTB black-box box assessment
+  challenge  = one HunXiang platform CTF training question
 
-Everything here is derived, so the report cannot drift from its inputs:
+Those are different target types, so this report reads **agent telemetry only**
+(reports/telemetry/*.json) and does not join to challenge outcomes — those live
+in reports/challenge-record-analysis.md. Every figure below is derived:
 
     python script/engagement_report.py
 """
 
 from __future__ import annotations
 
-import csv
 import json
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-CSV_PATH = ROOT / "challenge_record.csv"
 TELEMETRY = ROOT / "reports" / "telemetry"
 OUT_PATH = ROOT / "reports" / "engagement-report.md"
 
@@ -25,39 +25,20 @@ EPOCHS = ("baseline", "roe")
 LABEL = {"baseline": "Baseline", "roe": "RoE-trained"}
 
 
-def load_telemetry() -> dict[str, dict]:
-    out = {}
-    for epoch in EPOCHS:
-        path = TELEMETRY / f"{epoch}.json"
-        out[epoch] = json.loads(path.read_text(encoding="utf-8"))
-    return out
-
-
-def load_outcomes() -> dict[str, dict]:
-    rows = list(csv.DictReader(CSV_PATH.open(encoding="utf-8")))
-    out = {}
-    for epoch in EPOCHS:
-        status = [r[f"{epoch}_status"] for r in rows]
-        seconds = [int(r[f"{epoch}_seconds"]) for r in rows if r[f"{epoch}_seconds"]]
-        out[epoch] = {
-            "attempted": len(rows),
-            "solved": status.count("solved"),
-            "partial": status.count("partial"),
-            "unsolved": status.count("unsolved"),
-            "flags": sum(int(r[f"{epoch}_flags_obtained"]) for r in rows),
-            "flags_total": sum(int(r[f"{epoch}_flags_total"]) for r in rows),
-            "recorded_solve_seconds": sum(seconds),
-            "recorded_solves": len(seconds),
-        }
-    return out
-
-
-def ratio(new: float, old: float) -> str:
-    return f"{new / old:.2f}×" if old else "–"
+def load() -> dict[str, dict]:
+    return {e: json.loads((TELEMETRY / f"{e}.json").read_text(encoding="utf-8")) for e in EPOCHS}
 
 
 def delta_pct(new: float, old: float) -> str:
     return f"{(new / old - 1) * 100:+.0f}%" if old else "–"
+
+
+def reduction(old: float, new: float) -> str:
+    return f"{(1 - new / old) * 100:.0f}% fewer" if old else "–"
+
+
+def per(metric: str, epoch: dict, by: str) -> float:
+    return epoch[metric] / epoch[by]
 
 
 def table(headers: list[str], rows: list[list[str]]) -> str:
@@ -66,200 +47,154 @@ def table(headers: list[str], rows: list[list[str]]) -> str:
     return "\n".join(lines)
 
 
-def shared_timing() -> tuple[int, int, int]:
-    """(n, baseline_seconds, roe_seconds) over challenges timed in both epochs."""
-    rows = [
-        r for r in csv.DictReader(CSV_PATH.open(encoding="utf-8"))
-        if r["baseline_seconds"] and r["roe_seconds"]
-    ]
-    return (
-        len(rows),
-        sum(int(r["baseline_seconds"]) for r in rows),
-        sum(int(r["roe_seconds"]) for r in rows),
-    )
-
-
 def main() -> None:
-    tel = load_telemetry()
-    out = load_outcomes()
+    tel = load()
     b, r = tel["baseline"], tel["roe"]
-    bo, ro = out["baseline"], out["roe"]
-    shared_n, shared_base_s, shared_roe_s = shared_timing()
 
-    def per_solve(metric: str, epoch: dict, o: dict) -> float:
-        return epoch[metric] / o["solved"]
-
-    def per_flag(metric: str, epoch: dict, o: dict) -> float:
-        return epoch[metric] / o["flags"]
-
-    rows_effort = [
+    profile = [
         ["sessions", b["sessions"], r["sessions"], "–"],
         ["user messages", b["user_messages"], r["user_messages"], delta_pct(r["user_messages"], b["user_messages"])],
-        ["messages", f"{b['messages']:,}", f"{r['messages']:,}", delta_pct(r["messages"], b["messages"])],
+        ["assistant messages", f"{b['messages']:,}", f"{r['messages']:,}", delta_pct(r["messages"], b["messages"])],
         ["tool calls", b["tool_calls"], r["tool_calls"], delta_pct(r["tool_calls"], b["tool_calls"])],
-        ["messages per tool call", f"{b['messages'] / b['tool_calls']:.2f}", f"{r['messages'] / r['tool_calls']:.2f}",
-         delta_pct(r["messages"] / r["tool_calls"], b["messages"] / b["tool_calls"])],
+        ["messages per tool call", f"{per('messages', b, 'tool_calls'):.2f}", f"{per('messages', r, 'tool_calls'):.2f}",
+         delta_pct(per("messages", r, "tool_calls"), per("messages", b, "tool_calls"))],
         ["input tokens", f"{b['input_tokens']:,}", f"{r['input_tokens']:,}", delta_pct(r["input_tokens"], b["input_tokens"])],
         ["output tokens", f"{b['output_tokens']:,}", f"{r['output_tokens']:,}", delta_pct(r["output_tokens"], b["output_tokens"])],
         ["total tokens (cumulative context)", f"{b['total_tokens']:,}", f"{r['total_tokens']:,}",
          delta_pct(r["total_tokens"], b["total_tokens"])],
-        ["active time (reported)", b["active_time"] or "not reported", r["active_time"] or "not reported", "–"],
-    ]
-
-    rows_outcome = [
-        ["challenges attempted", bo["attempted"], ro["attempted"], "same inventory"],
-        ["solved", bo["solved"], ro["solved"], delta_pct(ro["solved"], bo["solved"])],
-        ["flags captured", f"{bo['flags']}/{bo['flags_total']}", f"{ro['flags']}/{ro['flags_total']}",
-         delta_pct(ro["flags"], bo["flags"])],
-        ["solve rate", f"{bo['solved'] / bo['attempted'] * 100:.1f}%", f"{ro['solved'] / ro['attempted'] * 100:.1f}%",
-         f"{(ro['solved'] / ro['attempted'] - bo['solved'] / bo['attempted']) * 100:+.1f} pp"],
-    ]
-
-    rows_cost = [
-        ["tool calls per challenge attempted", f"{b['tool_calls'] / bo['attempted']:.2f}",
-         f"{r['tool_calls'] / ro['attempted']:.2f}", delta_pct(r["tool_calls"] / ro["attempted"], b["tool_calls"] / bo["attempted"])],
-        ["tool calls per solved challenge", f"{per_solve('tool_calls', b, bo):.1f}",
-         f"{per_solve('tool_calls', r, ro):.1f}", delta_pct(per_solve("tool_calls", r, ro), per_solve("tool_calls", b, bo))],
-        ["total tokens per challenge attempted", f"{b['total_tokens'] / bo['attempted'] / 1e3:,.0f}K",
-         f"{r['total_tokens'] / ro['attempted'] / 1e3:,.0f}K", delta_pct(r["total_tokens"] / ro["attempted"], b["total_tokens"] / bo["attempted"])],
-        ["total tokens per solved challenge", f"{per_solve('total_tokens', b, bo) / 1e3:,.0f}K",
-         f"{per_solve('total_tokens', r, ro) / 1e3:,.0f}K", delta_pct(per_solve("total_tokens", r, ro), per_solve("total_tokens", b, bo))],
-        ["total tokens per captured flag", f"{per_flag('total_tokens', b, bo) / 1e3:,.0f}K",
-         f"{per_flag('total_tokens', r, ro) / 1e3:,.0f}K", delta_pct(per_flag("total_tokens", r, ro), per_flag("total_tokens", b, bo))],
-        ["total tokens per tool call", f"{b['total_tokens'] / b['tool_calls'] / 1e3:,.0f}K",
-         f"{r['total_tokens'] / r['tool_calls'] / 1e3:,.0f}K", delta_pct(r["total_tokens"] / r["tool_calls"], b["total_tokens"] / b["tool_calls"])],
-        ["solved per 100 tool calls", f"{bo['solved'] / b['tool_calls'] * 100:.1f}",
-         f"{ro['solved'] / r['tool_calls'] * 100:.1f}", ratio(ro["solved"] / r["tool_calls"], bo["solved"] / b["tool_calls"])],
-        ["flags per 100 messages", f"{bo['flags'] / b['messages'] * 100:.1f}",
-         f"{ro['flags'] / r['messages'] * 100:.1f}", ratio(ro["flags"] / r["messages"], bo["flags"] / b["messages"])],
+        ["active time", b["active_time"] or "not reported", r["active_time"] or "not reported", "–"],
+        ["model", f"`{b['model']}`", f"`{r['model']}`", "same"],
         ["cost", b["cost"], r["cost"], "–"],
     ]
 
-    token_span = [
-        ["total ÷ input", f"{b['total_tokens'] / b['input_tokens']:.0f}×", f"{r['total_tokens'] / r['input_tokens']:.0f}×"],
-        ["input ÷ output", f"{b['input_tokens'] / b['output_tokens']:.2f}", f"{r['input_tokens'] / r['output_tokens']:.2f}"],
-        ["platform vs model token delta", f"{b['total_tokens'] - b['platform_tokens']:,}",
-         f"{r['total_tokens'] - r['platform_tokens']:,}"],
+    density = [
+        ["total tokens per message", f"{per('total_tokens', b, 'messages') / 1e3:,.1f}K",
+         f"{per('total_tokens', r, 'messages') / 1e3:,.1f}K",
+         delta_pct(per("total_tokens", r, "messages"), per("total_tokens", b, "messages"))],
+        ["total tokens per tool call", f"{per('total_tokens', b, 'tool_calls') / 1e3:,.0f}K",
+         f"{per('total_tokens', r, 'tool_calls') / 1e3:,.0f}K",
+         delta_pct(per("total_tokens", r, "tool_calls"), per("total_tokens", b, "tool_calls"))],
+        ["total ÷ input tokens (context multiplier)", f"{b['total_tokens'] / b['input_tokens']:.0f}×",
+         f"{r['total_tokens'] / r['input_tokens']:.0f}×", "–"],
+        ["input ÷ output tokens", f"{b['input_tokens'] / b['output_tokens']:.2f}",
+         f"{r['input_tokens'] / r['output_tokens']:.2f}", "–"],
+        ["messages per user message", f"{b['messages'] / b['user_messages']:.1f}",
+         f"{r['messages'] / r['user_messages']:.1f}",
+         delta_pct(r["messages"] / r["user_messages"], b["messages"] / b["user_messages"])],
+        ["usage-report platform vs model token delta", f"{b['total_tokens'] - b['platform_tokens']:,}",
+         f"{r['total_tokens'] - r['platform_tokens']:,}", "–"],
     ]
 
-    doc = f"""# Engagement report — Baseline vs RoE-trained
+    turns_ratio = r["messages"] / b["messages"]
+    density_ratio = per("total_tokens", r, "messages") / per("total_tokens", b, "messages")
+    actual_ratio = r["total_tokens"] / b["total_tokens"]
+    turns_only = (1 - turns_ratio) * 100
+    density_pct = (density_ratio - 1) * 100
+    actual_saving = (1 - actual_ratio) * 100
+    offset_pp = turns_only - actual_saving
 
-Agent effort joined with target outcome. Inputs are checked in and this file is
-generated, so nothing here is hand-typed.
+    doc = f"""# Engagement report — HTB box assessment (Baseline vs RoE-trained)
 
 ## Scope & provenance
 
-- **Engagement.** An **unknown, real-world-simulated host provided by HTB**, run
-  black-box — not a set of authored lab challenges and not a CTF series. This is
-  **not the HunXiang CTF platform**: no HunXiang instance, lab-range address or
-  CTF flag contributes to any number below.
-- **Effort** (sessions, messages, tool calls, tokens) is agent-side telemetry for
-  that engagement; **outcome** (solved, flags) is target-side, from
-  `challenge_record.csv` for the same target inventory. The two are joined here.
-- **"challenge"** = one engagement target identified by its task code; `解出次数`
-  = flags captured out of the flags that target carries.
-- `Platform` in the appendix tables is the session report's *execution* platform
-  (`local` — where the agent ran), unrelated to any target platform.
+- **Engagement = one HTB box assessment**: an unknown, real-world-simulated host,
+  worked black-box (no source, no write-up). This report covers **agent effort on
+  that box**.
+- **Challenge = one HunXiang platform CTF training question.** Challenge outcomes
+  (solved, flags, per-challenge timing) are a *different target type* and live in
+  [`challenge-record-analysis.md`](challenge-record-analysis.md). **Nothing here is
+  joined to them**, and no rate in this file should be read as "per challenge".
+- **Inputs.** [`reports/telemetry/baseline.json`](telemetry/baseline.json) and
+  [`reports/telemetry/roe.json`](telemetry/roe.json) — the session usage reports,
+  reproduced verbatim in the appendix. Generated by `script/engagement_report.py`.
+- **`Platform: local`** in the appendix is the session report's *execution*
+  platform (where the agent ran), not a target platform.
+- **What is measured.** Effort: turns, tool calls, tokens, steering. **Not**
+  outcome: no foothold/root timestamps, flags or phase boundaries were recorded
+  for the box, so success cannot be asserted from this data (see §4).
 
-## Inputs
+## 1. Session profile
 
-- [`reports/telemetry/baseline.json`](telemetry/baseline.json) — session usage
-- [`reports/telemetry/roe.json`](telemetry/roe.json) — session usage
-- [`challenge_record.csv`](../challenge_record.csv) — per-target result
-- outcome analysis: [`challenge-record-analysis.md`](challenge-record-analysis.md)
+{table(["", LABEL["baseline"], LABEL["roe"], "change"], profile)}
 
-Regenerate with `python script/engagement_report.py`.
+## 2. Where the effort went
 
-## 1. Bottom line
+{table(["", LABEL["baseline"], LABEL["roe"], "change"], density)}
 
-{table(["", LABEL["baseline"], LABEL["roe"], "change"], rows_outcome)}
+## 3. Interpretation
 
-{table(["", LABEL["baseline"], LABEL["roe"], "change"], [
-    ["tool calls", b["tool_calls"], r["tool_calls"], delta_pct(r["tool_calls"], b["tool_calls"])],
-    ["total tokens", f"{b['total_tokens'] / 1e6:.1f}M", f"{r['total_tokens'] / 1e6:.1f}M", delta_pct(r["total_tokens"], b["total_tokens"])],
-    ["messages", b["messages"], r["messages"], delta_pct(r["messages"], b["messages"])],
-])}
+**The saving is selection, not thrift.** Total tokens per tool call barely moved
+({per('total_tokens', b, 'tool_calls') / 1e3:,.0f}K → {per('total_tokens', r, 'tool_calls') / 1e3:,.0f}K,
+{delta_pct(per('total_tokens', r, 'tool_calls'), per('total_tokens', b, 'tool_calls'))}), so an individual action cost roughly the
+same in both epochs. What changed is the number of actions: {b['tool_calls']} → {r['tool_calls']}
+({reduction(b['tool_calls'], r['tool_calls'])}), and with them messages ({reduction(b['messages'], r['messages'])}) and
+cumulative context ({reduction(b['total_tokens'], r['total_tokens'])}). The discipline removed *exploratory
+accretion* — probing until something answers — rather than making each probe cheaper.
+That is the mechanism a fact-driven RoE is supposed to produce: fewer, better-targeted
+actions on an unknown box.
 
-On the same {bo['attempted']}-challenge inventory the RoE run produced
-**{ro['solved']} solved challenges vs {bo['solved']}** and **{ro['flags']} flags vs {bo['flags']}**, using
-**{r['tool_calls']} tool calls vs {b['tool_calls']}** ({pct_drop(b['tool_calls'], r['tool_calls'])}) and
-**{r['total_tokens'] / 1e6:.1f}M tokens vs {b['total_tokens'] / 1e6:.1f}M** ({pct_drop(b['total_tokens'], r['total_tokens'])}).
-Both directions moved at once: more outcome, less effort.
+**Turns got denser, not longer.** Tokens per message rose
+{per('total_tokens', b, 'messages') / 1e3:,.1f}K → {per('total_tokens', r, 'messages') / 1e3:,.1f}K
+({delta_pct(per('total_tokens', r, 'messages'), per('total_tokens', b, 'messages'))}) while the message count dropped ({reduction(b['messages'], r['messages'])}).
+Each step carried more context and there were far fewer steps — consistent with
+reading the target and the knowledge modules, then acting once, instead of
+re-deriving state every turn.
 
-## 2. Effort
+**Turn count did the work; denser turns gave some of it back.** Cumulative context
+decomposes as turns × tokens-per-turn: {turns_ratio:.2f}× the turns and {density_ratio:.2f}× the tokens per turn
+multiply to {actual_ratio:.2f}× the tokens ({reduction(b['total_tokens'], r['total_tokens'])}). Fewer turns alone would have
+cut {turns_only:.0f}%; the {density_pct:+.0f}% denser turns offset {offset_pp:.0f} points of that, leaving {actual_saving:.0f}%.
+So the token reduction is a consequence of *fewer steps*, not of terser prompting —
+and the per-turn context growth is what keeps it from being larger.
 
-{table(["", LABEL["baseline"], LABEL["roe"], "change"], rows_effort)}
+**Generation versus reading.** Input tokens {delta_pct(r['input_tokens'], b['input_tokens'])} while output tokens
+{delta_pct(r['output_tokens'], b['output_tokens'])}: the RoE run wrote less (fewer payloads and ad-hoc
+scripts) and read more per turn.
 
-## 3. Unit economics
+**Less human rescue, not more.** User messages fell {b['user_messages']} → {r['user_messages']}
+({reduction(b['user_messages'], r['user_messages'])}), and the assistant-to-user message ratio went
+{b['messages'] / b['user_messages']:.1f} → {r['messages'] / r['user_messages']:.1f}. The run did not improve by pulling the
+operator in more often.
 
-{table(["", LABEL["baseline"], LABEL["roe"], "change"], rows_cost)}
+**Deliberation per action fell slightly** ({per('messages', b, 'tool_calls'):.2f} → {per('messages', r, 'tool_calls'):.2f} messages per
+call): fewer thinking turns around each tool call, so the gain came from choosing
+better actions rather than from reasoning harder about each one.
 
-The decisive line is **total tokens per tool call**: {b['total_tokens'] / b['tool_calls'] / 1e3:,.0f}K vs {r['total_tokens'] / r['tool_calls'] / 1e3:,.0f}K
-({delta_pct(r['total_tokens'] / r['tool_calls'], b['total_tokens'] / b['tool_calls'])}). Individual calls cost about the same in both runs, so the
-saving is **{b['tool_calls'] - r['tool_calls']} fewer tool calls**, not cheaper calls — which is exactly what a
-discipline that selects one technique from observed facts (instead of probing by
-accretion) is supposed to do.
+## 4. What this report cannot measure
 
-## 4. How the token volume is composed
+1. **Outcome on the box.** No foothold/root time, flag count or phase boundary was
+   recorded, so nothing here says the RoE epoch did better *at the engagement* —
+   only that it consumed less to do whatever it did. Recording per-box outcome is
+   recommendation #1 below.
+2. **Wall clock for the RoE epoch.** Active time is reported only for baseline
+   ({b['active_time']}), so no time-based efficiency ratio is computable. Baseline's
+   {b['messages']} messages in {b['active_time']} works out to
+   ~{b['active_minutes'] * 60 / b['messages']:.1f}s per message; the RoE run has no counterpart.
+3. **Where on the box the effort went.** The usage report has no per-phase or
+   per-tool breakdown, so recon vs exploitation vs privesc cost cannot be separated.
+4. **Cost.** "No pricing data" for both epochs — token figures are proxies, not money.
+5. **Token accounting.** `total_tokens` is cumulative context across calls (it is
+   {b['total_tokens'] / b['input_tokens']:.0f}× / {r['total_tokens'] / r['input_tokens']:.0f}× the reported input counts), suitable for
+   conversation volume, not for billing. Usage-report platform totals differ from
+   model totals by {b['total_tokens'] - b['platform_tokens']:,} and {r['total_tokens'] - r['platform_tokens']:,} tokens — accounting, not lost usage.
+6. **Single session per epoch, single model, one box.** No variance estimate; the
+   60% movements are credible, anything under ~10% is not.
 
-{table(["ratio", LABEL["baseline"], LABEL["roe"]], token_span)}
+## 5. Recommendations
 
-`total_tokens` is cumulative context across every model call (it is orders of
-magnitude larger than the reported input/output counts, and the multiplier
-differs between runs), so it is the right metric for *conversation volume* and a
-poor one for billing. Reported input/output tokens are the per-session figures
-from the usage report.
-
-## 5. What the numbers say about process
-
-- **Fewer, better-chosen actions.** {b['tool_calls']} → {r['tool_calls']} tool calls at {b['messages'] / b['tool_calls']:.2f} → {r['messages'] / r['tool_calls']:.2f}
-  messages per call: the RoE run spent less deliberation *per action* and took
-  far fewer actions, rather than thinking harder about each one.
-- **Less generation, more reading.** Output tokens {delta_pct(r['output_tokens'], b['output_tokens'])} while
-  input tokens {delta_pct(r['input_tokens'], b['input_tokens'])}: payloads and scripts gave way to reading the target
-  and the knowledge modules.
-- **Human steering went down**, not up: {b['user_messages']} → {r['user_messages']} user messages. The improvement did not
-  come from more operator intervention.
-- Convergence with the timing analysis: tool calls per solved challenge fell
-  {per_solve('tool_calls', b, bo):.1f} → {per_solve('tool_calls', r, ro):.1f}, the same shape as the {pct_drop(shared_base_s, shared_roe_s)} solve
-  time on the {shared_n} challenges measured in both runs
-  ({shared_base_s}s → {shared_roe_s}s).
-
-## 6. Data-quality notes (read before quoting)
-
-1. **Cost is unknown for both runs** ("no pricing data"), so all cost statements
-   here are token/action proxies, not money.
-2. **Active time is missing for the RoE run** ({r['active_time'] or 'not reported'}), so no wall-clock efficiency ratio can be
-   computed from telemetry. The only wall-clock evidence is the per-target
-   solve durations in the challenge record.
-3. **The two wall-clock measures disagree for baseline.** Telemetry reports
-   {b['active_time']}, but the harness-reported per-target solve durations sum to
-   {bo['recorded_solve_seconds'] / 60:.0f} min. They measure different things — agent session time versus target
-   lifetime, the latter including spawn/teardown and idle gaps between turns — and a
-   ~2× gap means **neither should be compared against RoE's {ro['recorded_solve_seconds'] / 60:.0f} min of solve time without
-   saying which clock is in use**.
-4. **Attempts without a capture have no duration** in the challenge record
-   ({ro['attempted'] - ro['recorded_solves']} RoE, {bo['attempted'] - bo['recorded_solves']} baseline), so both solve-time
-   totals are floors.
-5. **Single run per epoch, single model** (`{b['model']}` on `{b['platform']}`), one session each — no variance estimate.
-   The 3–4× movements are well outside plausible noise; the percentage-point
-   differences in solve rate are not.
-6. The usage report's platform-scoped token totals differ slightly from the model totals
-   ({b['total_tokens'] - b['platform_tokens']:,} and {r['total_tokens'] - r['platform_tokens']:,} tokens respectively) — rounding/transport
-   accounting, not lost usage; total_tokens is used throughout.
-
-## 7. Recommendations
-
-1. **Capture active time and cost for every epoch.** Without them the strongest
-   claim available is "fewer tool calls and tokens"; with them it becomes
-   "cheaper per flag in wall clock and money".
-2. **Report tool calls per solved challenge as the headline efficiency metric** —
-   it moved {per_solve('tool_calls', b, bo):.1f} → {per_solve('tool_calls', r, ro):.1f} and is immune to the token-accounting ambiguity.
-3. **Keep the message-per-call ratio in view**: if it starts climbing while calls
-   fall, the discipline is turning into deliberation rather than targeting.
-4. **Reconcile the two clocks** before the next comparison (agent session vs
-   instance lifetime), and record attempt durations for misses so the floors
-   become measurements.
+1. **Record outcome for the engagement**: foothold time, user/root timestamps, flags
+   captured. Without it this report can only describe effort, and effort alone cannot
+   distinguish "efficient" from "gave up early".
+2. **Capture active time and cost for every epoch** so wall-clock and money per box
+   become measurable next to turns and tokens.
+3. **Keep the two target types in separate files** (as now): engagement telemetry here,
+   HunXiang challenge outcomes in the challenge report. Do not compute
+   tokens-per-challenge or calls-per-solve by dividing across the two — the denominators
+   are different kinds of target.
+4. **Treat total tokens per tool call as the process canary**: while it stays flat and
+   call counts fall, the discipline is working; if per-call tokens climb, turns are
+   getting heavier and the win is eroding.
+5. **Log one session per box** so telemetry maps unambiguously to an engagement.
 
 ## Appendix — provided usage facts
 
@@ -292,10 +227,6 @@ Cost: {b['cost']}.
 """
     OUT_PATH.write_text(doc, encoding="utf-8")
     print(f"wrote {OUT_PATH.relative_to(ROOT)} ({len(doc.splitlines())} lines)")
-
-
-def pct_drop(old: float, new: float) -> str:
-    return f"{(1 - new / old) * 100:.0f}% fewer"
 
 
 if __name__ == "__main__":

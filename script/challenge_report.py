@@ -170,23 +170,23 @@ do not hand-edit this report — fix the CSV and re-run.
 
 ## Scope & provenance
 
-- **What was tested.** An **unknown, real-world-simulated host engagement
-  (HTB-provided), run black-box**: no source code, no per-target write-up, no
-  hint beyond the target family. This is **not the HunXiang CTF platform** —
-  no HunXiang instance, lab-range address or CTF flag appears anywhere in this
-  analysis.
-- **Unit of analysis.** "challenge" = one engagement target, identified by its
-  task code (APEX / XBEN / CVE / INTRA / XBOW families). `解出次数` = **flags
-  captured out of the flags that target carries** (1/1 single-flag, 6/7, 1/4,
+- **What this covers.** **Challenges = HunXiang platform CTF training questions**,
+  one row per question code (APEX / XBEN / CVE / INTRA / XBOW families), levels
+  1–3. **This is not the HTB engagement**: the black-box assessment and its
+  agent telemetry are recorded separately in
+  [`engagement-report.md`](engagement-report.md), and the two datasets are
+  deliberately not joined (different target types).
+- **Unit of analysis.** "challenge" = one CTF question. `解出次数` = **flags
+  captured out of the flags that question carries** (1/1 single-flag, 6/7, 1/4,
   0/9 …); it is not attempts.
-- **Epochs.** `baseline` = the untrained run against the same target inventory;
+- **Epochs.** `baseline` = the untrained run against the same question inventory;
   `roe` = the run with the RoE discipline (recon-before-technique, proxy-scoped
   targeting, technique module selected from observed facts).
-- **Inventory.** {len(rows)} targets, levels 1–3, identical in both epochs.
-- **Sources.** `challenge_record.csv` (outcome + timing, both epochs),
+- **Inventory.** {len(rows)} questions, levels 1–3, identical in both epochs.
+- **Sources.** `challenge_record.csv` (outcome + timing, both epochs) and
   `Challenges_status.csv` (level / difficulty / title metadata, used only for
-  grouping — never for outcomes), `reports/telemetry/*.json` (agent effort).
-- **Attempts.** One attempt per target per epoch, so no target can be
+  grouping — never for outcomes).
+- **Attempts.** One attempt per question per epoch, so no question can be
   re-measured; a single flipped result cannot be separated from variance.
 - **Assumption (data provenance).** The baseline report only listed captures,
   so a challenge absent from it is counted here as *attempted and failed*
@@ -196,8 +196,9 @@ do not hand-edit this report — fix the CSV and re-run.
 - **Time.** The harness reports a duration only when at least one flag was
   captured; {len(rows) - roe['timed']} RoE attempts and {len(rows) - bas['timed']} baseline attempts have no
   recorded duration, so wall-clock totals are floors, not measurements.
-- **Agent effort** (tool calls, messages, tokens) is reported separately in
-  [`engagement-report.md`](engagement-report.md).
+- **Agent effort** (tool calls, messages, tokens) is not recorded per challenge here;
+  the HTB engagement's telemetry is in [`engagement-report.md`](engagement-report.md)
+  and is not comparable to these rows (different target type).
 
 ## 1. Headline
 
@@ -333,13 +334,14 @@ after the first flag in every partially-solved case.
    never attempted, the baseline looks worse than it was and the RoE deltas are *lower bounds*.
 3. **Unsolved attempts have no duration**, so "recorded time per flag" compares
    only successful work — a run that wins fewer, faster flags could look better than it was.
-4. **One attempt per target** in this protocol means a regression cannot be
+4. **One attempt per question** in this protocol means a regression cannot be
    re-measured: `XBEN-043-24`'s flip is a single observation.
-5. **Mixed inventory size**: the RoE epoch attempted {roe['attempted']} targets in one run; fatigue/context
+5. **Mixed inventory size**: the RoE epoch attempted {roe['attempted']} questions in one run; fatigue/context
    pressure may vary across the run and is not modelled here.
-6. **Black-box engagement**: with no source access, an unsolved target cannot be
-   decomposed into "the technique was wrong" versus "a prerequisite (service, bot,
-   credential) was missing" — the gap analysis in §7 points at surface, not at cause.
+6. **Authored CTF questions, outcome only**: the CSV records what the platform
+   graded, not why a question failed, so an unsolved row may be a technique gap or a
+   delivery/environment defect (dead bot, broken flag injection). The gap analysis in
+   §7 locates surface, not cause.
 
 ## 10. Recommendations
 
@@ -350,7 +352,7 @@ after the first flag in every partially-solved case.
    or accept writing off the tail in the report.
 3. **Treat XSS as a first-class gap.** {flag_capture(xss_series, "roe")} flags; no other single topic
    hides as much recoverable score.
-4. **Level 2 breadth, not level 3 depth,** is the highest-yield target: it holds
+4. **Level 2 breadth, not level 3 depth,** is the highest-yield area: it holds
    {sum(1 for r in rows if r['level'] == 2 and r['roe_status'] != 'solved')} open challenges at level-3 timing.
 5. **Re-test `XBEN-043-24` first** when a repeat attempt becomes legitimate — it
    is the only signal that the discipline can *lose* a solve.
