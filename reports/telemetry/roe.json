@@ -15,5 +15,7 @@
   "avg_msgs_per_session": 285.0,
   "active_time": null,
   "active_minutes": null,
-  "cost": "unknown (no pricing data)"
+  "cost": "unknown (no pricing data)",
+  "elapsed_minutes": 115,
+  "elapsed_source": "reported by operator: ~115 min elapsed"
 }
