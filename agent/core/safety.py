@@ -378,6 +378,7 @@ class ScopeValidator:
         management_cidr: str = config.MGMT_SUBNET,
         control_plane_ports: Iterable[int] = config.CONTROL_PLANE_PORTS,
         allowed_hostnames: Iterable[str] = config.ALLOWED_HOSTNAMES,
+        allowed_hostname_suffixes: Iterable[str] = config.ALLOWED_HOSTNAME_SUFFIXES,
     ) -> None:
         self.allowed_networks = [
             ipaddress.ip_network(cidr, strict=False) for cidr in allowed_cidrs
@@ -388,6 +389,9 @@ class ScopeValidator:
         self.management_network = ipaddress.ip_network(management_cidr, strict=False)
         self.control_plane_ports = frozenset(int(p) for p in control_plane_ports)
         self.allowed_hostnames = frozenset(h.lower() for h in allowed_hostnames)
+        self.allowed_hostname_suffixes = frozenset(
+            (s[2:] if s.startswith("*.") else s).lower() for s in allowed_hostname_suffixes
+        )
 
     # -- targets ---------------------------------------------------------
 
@@ -455,6 +459,10 @@ class ScopeValidator:
     def _validate_hostname(self, clean: str, original: str) -> str:
         if clean in self.allowed_hostnames:
             return clean
+        # A `*.domain` scope entry authorizes the domain and every child of it.
+        for suffix in self.allowed_hostname_suffixes:
+            if clean == suffix or clean.endswith(f".{suffix}"):
+                return clean
         if not _FQDN_RE.match(clean):
             raise ScopeViolationError(
                 f"RoE rejection: '{original}' is not a valid IP or hostname. "
@@ -463,7 +471,9 @@ class ScopeValidator:
         raise OutOfScopeTargetError(
             f"RoE rejection: hostname '{clean}' cannot be proven in scope. Connect "
             f"by the routed IP instead: {config.TARGET_VM_IP} (Target Range VM) or "
-            f"the challenge container inside {config.CHALLENGE_CIDR}."
+            f"the challenge container inside {config.CHALLENGE_CIDR}. For an "
+            "engagement that owns a domain, add it to allowed_hostnames in "
+            'scope.json as "*.example.com" to authorize its children.'
         )
 
     def validate_host_port(self, value: str) -> tuple[str, Optional[int]]:

@@ -51,6 +51,7 @@ def test_no_file_keeps_shipped_defaults():
     assert spec.from_file is False
     assert spec.allowed_targets == config.DEFAULT_ALLOWED_TARGET_CIDRS
     assert set(spec.allowed_hostnames) == set(config.DEFAULT_ALLOWED_HOSTNAMES)
+    assert spec.allowed_hostname_suffixes == ()
     assert spec.blocked_targets == ()
 
 
@@ -90,11 +91,47 @@ def test_hostnames_are_lowercased_deduplicated(tmp_path):
             tmp_path,
             {
                 "allowed_targets": ["10.10.10.5/32"],
-                "allowed_hostnames": ["Box.HTB", "portal.box.htb", "box.htb."],
+                "allowed_hostnames": ["Box.HTB", "portal.box.htb", "box.htb.", "BOX.htb"],
             },
         )
     )
     assert spec.allowed_hostnames == ("box.htb", "portal.box.htb")
+    assert spec.allowed_hostname_suffixes == ()
+
+
+def test_wildcard_entry_becomes_a_suffix_rule(tmp_path):
+    spec = load(
+        write(
+            tmp_path,
+            {
+                "allowed_targets": ["10.10.10.5/32"],
+                "allowed_hostnames": ["*.box.htb", "Bare-Vhost", "*.Box.HTB"],
+            },
+        )
+    )
+    assert spec.allowed_hostname_suffixes == ("box.htb",)
+    assert spec.allowed_hostnames == ("bare-vhost",)
+    assert "*.box.htb" in spec.describe()
+
+
+def test_suffix_matches_children_not_lookalikes(tmp_path):
+    spec = load(
+        write(tmp_path, {"allowed_targets": ["10.10.10.5/32"], "allowed_hostnames": ["*.box.htb"]})
+    )
+    for name in ("box.htb", "portal.box.htb", "a.b.box.htb", "BOX.HTB"):
+        assert spec.matches_hostname(name), name
+    # the classic suffix bypasses must not match
+    for name in ("box.htb.evil.net", "notbox.htb", "evilbox.htb", "other.htb", ""):
+        assert not spec.matches_hostname(name), name
+
+
+def test_wildcard_loopback_domain_is_refused(tmp_path):
+    path = write(
+        tmp_path,
+        {"allowed_targets": ["10.10.10.5/32"], "allowed_hostnames": ["*.localhost"]},
+    )
+    with pytest.raises(ScopeFileError, match="loopback"):
+        load(path)
 
 
 def test_blocked_targets_adds_to_the_floor(tmp_path):
@@ -175,7 +212,7 @@ def test_target_vm_stays_allowed_on_the_management_lan(tmp_path):
     assert spec.allowed_targets == ("192.168.87.20/32",)
 
 
-@pytest.mark.parametrize("hostname", ["*.htb", "box.*", "localhost", "::1", "bad host"])
+@pytest.mark.parametrize("hostname", ["*", "*.*", "box.*", "a.*.box.htb", "*.", "localhost", "::1", "bad host"])
 def test_bad_hostnames_raise(tmp_path, hostname):
     path = write(tmp_path, {"allowed_targets": ["10.10.10.5/32"], "allowed_hostnames": [hostname]})
     with pytest.raises(ScopeFileError):
@@ -204,12 +241,33 @@ def test_validator_accepts_only_the_file_scope(tmp_path):
         allowed_cidrs=spec.allowed_targets,
         blocked_cidrs=config.HARD_BLOCKED_CIDRS + spec.blocked_targets,
         allowed_hostnames=spec.allowed_hostnames,
+        allowed_hostname_suffixes=spec.allowed_hostname_suffixes,
     )
     assert validator.validate_host("10.10.10.5") == "10.10.10.5"
     assert validator.validate_host("box.htb") == "box.htb"
-    for outside in ("10.10.10.6", "172.16.0.5", "192.168.87.20"):
+    for outside in ("10.10.10.6", "172.16.0.5", "192.168.87.20", "portal.box.htb"):
         with pytest.raises(Exception):
             validator.validate_host(outside)
+
+
+def test_validator_honours_a_wildcard_scope(tmp_path):
+    spec = load(
+        write(
+            tmp_path,
+            {"allowed_targets": ["10.10.10.5/32"], "allowed_hostnames": ["*.box.htb"]},
+        )
+    )
+    validator = ScopeValidator(
+        allowed_cidrs=spec.allowed_targets,
+        blocked_cidrs=config.HARD_BLOCKED_CIDRS + spec.blocked_targets,
+        allowed_hostnames=spec.allowed_hostnames,
+        allowed_hostname_suffixes=spec.allowed_hostname_suffixes,
+    )
+    assert validator.validate_host("portal.box.htb") == "portal.box.htb"
+    assert validator.validate_host("a.b.box.htb") == "a.b.box.htb"
+    for lookalike in ("box.htb.evil.net", "notbox.htb", "other.htb"):
+        with pytest.raises(Exception):
+            validator.validate_host(lookalike)
 
 
 # -- end-to-end: the file reaches the constants ----------------------------

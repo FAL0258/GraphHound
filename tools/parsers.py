@@ -213,12 +213,116 @@ def _parse_nmap_text(text: str, graph: AssetGraph) -> Dict[str, Any]:
     }
 
 
-def parse_ffuf_json(raw_json: str, base_webapp_url: str, graph: AssetGraph) -> Dict[str, Any]:
+#: Any hostname shape a vhost may take (``admin.box.htb``, ``target-vm``).
+_VHOST_NAME_RE = re.compile(
+    r"^(?=.{1,253}$)(?!-)[a-z0-9-]{1,63}(?<!-)(?:\.(?!-)[a-z0-9-]{1,63}(?<!-))*$"
+)
+_FFUF_HEADER_FLAGS = frozenset({"-H", "--header"})
+_FFUF_WORDLIST_FLAGS = frozenset({"-w", "--wordlist"})
+_FFUF_KEYWORD_RE = re.compile(r"[A-Za-z][A-Za-z0-9_]{1,31}")
+
+
+def _clean_vhost(value: str) -> str:
+    """Lowercase a vhost token and drop a ``:port`` suffix or trailing dot."""
+    name = str(value or "").strip().lower().rstrip(".")
+    if name.count(":") == 1:
+        host, _, port = name.partition(":")
+        if port.isdigit():
+            name = host
+    return name
+
+
+def _is_vhost_name(value: str) -> bool:
+    """True when the token can be a virtual host (and is not an IP literal)."""
+    name = _clean_vhost(value)
+    if not name or not _VHOST_NAME_RE.match(name):
+        return False
+    try:
+        ipaddress.ip_address(name)
+    except ValueError:
+        return True
+    return False
+
+
+def _ffuf_vhost_spec(command: str) -> tuple[Optional[str], tuple[str, ...]]:
+    """Return ``(Host-header template, keywords)`` when ffuf fuzzes the Host header.
+
+    ffuf keys its JSON ``input`` map by KEYWORD name, so ``-H "Host: FUZZ.box"``
+    reports ``input: {"FUZZ": "admin"}`` and the resulting vhost is only
+    recoverable together with the command line that produced it. A custom
+    keyword (``-w words.txt:SUB``) is honoured the same way.
+    """
+    text = str(command or "").strip()
+    if "ffuf" not in text:
+        return None, ("FUZZ",)
+    try:
+        tokens = shlex.split(text)
+    except ValueError:
+        tokens = text.split()
+
+    keywords: List[str] = ["FUZZ"]
+    for index, token in enumerate(tokens):
+        flag, _, inline = token.partition("=")
+        if flag not in _FFUF_WORDLIST_FLAGS:
+            continue
+        value = inline or (tokens[index + 1] if index + 1 < len(tokens) else "")
+        if ":" not in value:
+            continue
+        name = value.rsplit(":", 1)[1]
+        if name and _FFUF_KEYWORD_RE.fullmatch(name) and name not in keywords:
+            keywords.append(name)
+
+    for index, token in enumerate(tokens):
+        flag, _, inline = token.partition("=")
+        if flag not in _FFUF_HEADER_FLAGS:
+            continue
+        header = inline or (tokens[index + 1] if index + 1 < len(tokens) else "")
+        name, _, value = header.partition(":")
+        if name.strip().lower() != "host":
+            continue
+        template = value.strip()
+        if template and any(keyword in template for keyword in keywords):
+            return template, tuple(keywords)
+    return None, tuple(keywords)
+
+
+def _ffuf_vhost_name(
+    fuzz_inputs: Any,
+    template: Optional[str],
+    keywords: Optional[Iterable[str]],
+) -> Optional[str]:
+    """Resolve one ffuf result to a vhost name, or ``None`` for a path hit."""
+    if not isinstance(fuzz_inputs, dict):
+        return None
+    # A header fuzzed with a literal keyword names the input key itself.
+    for key in ("HOST", "VHOST", "HOSTNAME"):
+        value = fuzz_inputs.get(key)
+        if isinstance(value, str) and _is_vhost_name(value):
+            return _clean_vhost(value)
+    # Otherwise compose the value into the Host template from the command line.
+    if template:
+        for key in keywords or ("FUZZ",):
+            value = fuzz_inputs.get(key)
+            if isinstance(value, str) and value.strip():
+                candidate = template.replace(key, value.strip())
+                if _is_vhost_name(candidate):
+                    return _clean_vhost(candidate)
+    return None
+
+
+def parse_ffuf_json(
+    raw_json: str,
+    base_webapp_url: str,
+    graph: AssetGraph,
+    vhost_template: Optional[str] = None,
+    keywords: Optional[Iterable[str]] = None,
+) -> Dict[str, Any]:
     """Parse ffuf JSON output (-of json) into Endpoint or VHost WebApp nodes."""
     data = json.loads(raw_json)
     results = data.get("results", [])
     endpoints_added: List[str] = []
     vhosts_added: List[str] = []
+    unresolved_vhost_hits = 0
 
     parsed_base = urlparse(base_webapp_url)
     host_ip = parsed_base.hostname or "127.0.0.1"
@@ -231,17 +335,18 @@ def parse_ffuf_json(raw_json: str, base_webapp_url: str, graph: AssetGraph) -> D
         content_type = entry.get("content-type") or entry.get("content_type")
         url = entry.get("url", "")
         fuzz_inputs = entry.get("input", {})
-        host_fuzz = fuzz_inputs.get("HOST") or fuzz_inputs.get("VHOST")
 
-        # Virtual Host fuzzing mode (Host: FUZZ.internal)
-        if host_fuzz and INTERNAL_FQDN_REGEX.fullmatch(str(host_fuzz)):
-            vh_node = graph.add_webapp(
-                ip=host_ip,
-                port=port,
-                scheme=scheme,
-                vhost=str(host_fuzz),
+        # Virtual-host mode: `Host: FUZZ.box` / `Host: VHOST.box`
+        vhost_name = _ffuf_vhost_name(fuzz_inputs, vhost_template, keywords)
+        if vhost_name:
+            vhosts_added.append(
+                graph.add_webapp(ip=host_ip, port=port, scheme=scheme, vhost=vhost_name)
             )
-            vhosts_added.append(vh_node)
+            continue
+        if vhost_template:
+            # Host-header fuzzing with no derivable name: never record it as a
+            # path hit (every row shares the base URL and would collide on "/").
+            unresolved_vhost_hits += 1
             continue
 
         parsed_u = urlparse(url) if url else parsed_base
@@ -256,12 +361,15 @@ def parse_ffuf_json(raw_json: str, base_webapp_url: str, graph: AssetGraph) -> D
         )
         endpoints_added.append(ep_node)
 
-    return {
+    payload: Dict[str, Any] = {
         "parser": "ffuf_json",
         "endpoints_added": endpoints_added,
         "vhosts_added": vhosts_added,
         "total_hits": len(results),
     }
+    if unresolved_vhost_hits:
+        payload["unresolved_vhost_hits"] = unresolved_vhost_hits
+    return payload
 
 
 _FFUF_TEXT_LINE_RE = re.compile(
@@ -276,12 +384,22 @@ def _ffuf_base_url(base_webapp_url: str) -> str:
     return f"{parsed.scheme or 'http'}://{parsed.netloc}"
 
 
-def parse_ffuf_text(raw_text: str, base_webapp_url: str, graph: AssetGraph) -> Dict[str, Any]:
+def parse_ffuf_text(
+    raw_text: str,
+    base_webapp_url: str,
+    graph: AssetGraph,
+    vhost_template: Optional[str] = None,
+) -> Dict[str, Any]:
     """Parse plain ``ffuf -s`` output (bare paths, no ``-of json``).
 
     ``ffuf -s`` prints one matched path per line (``v1``, ``/admin``) and, with
     ``-v``, ``/path [Status: 200, Size: 12, Words: 1, Lines: 1]``. Both shapes
     are mapped to Endpoint nodes under the scanned service.
+
+    With Host-header fuzzing (``vhost_template`` set) plain output is NOT
+    ingestible: ffuf prints the base URL for every hit and never the fuzz
+    value, so rows would become fake path endpoints under the base URL. They
+    are counted and reported instead, asking for ``-of json``.
     """
     base_url = _ffuf_base_url(base_webapp_url)
     endpoints_added: List[str] = []
@@ -323,6 +441,9 @@ def parse_ffuf_text(raw_text: str, base_webapp_url: str, graph: AssetGraph) -> D
         if any(ch in path for ch in (" ", "\t")):
             continue
 
+        if vhost_template:
+            hits += 1  # usable hit, but only re-ingestible from -of json
+            continue
         try:
             endpoint_id = graph.add_endpoint(
                 webapp_url=base_url,
@@ -336,12 +457,15 @@ def parse_ffuf_text(raw_text: str, base_webapp_url: str, graph: AssetGraph) -> D
         endpoints_added.append(endpoint_id)
         hits += 1
 
-    return {
+    payload: Dict[str, Any] = {
         "parser": "ffuf_text",
         "endpoints_added": endpoints_added,
         "vhosts_added": [],
         "total_hits": hits,
     }
+    if vhost_template:
+        payload["vhost_mode_requires_json"] = True
+    return payload
 
 
 _GOBUSTER_STATUS_RE = re.compile(
@@ -1567,11 +1691,14 @@ def parse_tool_output(
             base = _target_url(target, command)
             if not base:
                 raise ValueError("ffuf output needs the base URL (-u) to resolve paths")
+            # Host-header fuzzing is only identifiable from the command line: ffuf
+            # keys its JSON input map by keyword, not by header name.
+            vhost_template, keywords = _ffuf_vhost_spec(command)
             raw = (stdout or "").strip()
             payload = {}
             if raw.startswith("{"):
                 try:  # -of json: one document
-                    payload = parse_ffuf_json(raw, base, graph)
+                    payload = parse_ffuf_json(raw, base, graph, vhost_template, keywords)
                     parser_name = "ffuf_json"
                 except json.JSONDecodeError:
                     # -json: one object per line, each with "results"
@@ -1587,7 +1714,11 @@ def parse_tool_output(
                         results = record.get("results") if isinstance(record, dict) else None
                         if isinstance(results, list) and results:
                             parse_ffuf_json(
-                                json.dumps({"results": results}), base, graph
+                                json.dumps({"results": results}),
+                                base,
+                                graph,
+                                vhost_template,
+                                keywords,
                             )
                             jsonl_hits += len(results)
                     if jsonl_hits:
@@ -1595,12 +1726,12 @@ def parse_tool_output(
                         parser_name = "ffuf_json"
                     else:
                         # truncated/dirty JSON: fall back to plain-text paths
-                        payload = parse_ffuf_text(raw, base, graph)
+                        payload = parse_ffuf_text(raw, base, graph, vhost_template)
                         parser_name = "ffuf_text"
                         if not payload.get("total_hits"):
                             raise
             else:
-                payload = parse_ffuf_text(raw, base, graph)
+                payload = parse_ffuf_text(raw, base, graph, vhost_template)
                 parser_name = "ffuf_text"
         elif tool_key == "gobuster":
             base = _target_url(target, command)

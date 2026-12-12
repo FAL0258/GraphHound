@@ -243,6 +243,8 @@ SCOPE: Final[scope_file.ScopeSpec] = scope_file.load_scope_file(
 ALLOWED_TARGET_CIDRS: Final[tuple[str, ...]] = SCOPE.allowed_targets
 #: Hostnames usable as targets (vhosts are normally reached by IP + Host header).
 ALLOWED_HOSTNAMES: Final[frozenset[str]] = frozenset(SCOPE.allowed_hostnames)
+#: Parent domains from ``*.domain`` entries: the domain and every child are targets.
+ALLOWED_HOSTNAME_SUFFIXES: Final[tuple[str, ...]] = SCOPE.allowed_hostname_suffixes
 #: Hardcoded floor plus any ``blocked_targets`` extra from the scope file.
 BLOCKED_CIDRS: Final[tuple[str, ...]] = HARD_BLOCKED_CIDRS + SCOPE.blocked_targets
 

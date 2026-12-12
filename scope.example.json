@@ -10,5 +10,5 @@
     "target-vm"
   ],
   "blocked_targets": [],
-  "note": "Single engagement example: { \"engagement\": \"htb-box\", \"allowed_targets\": [\"10.10.10.5/32\"], \"allowed_hostnames\": [\"box.htb\", \"portal.box.htb\"] }. Hostnames are only needed to use a vhost NAME as a target; reaching a vhost by IP plus a Host header needs no entry. blocked_targets can only ADD to the hardcoded floor (loopback, link-local, multicast, reserved)."
+  "note": "Single engagement example: { \"engagement\": \"htb-box\", \"allowed_targets\": [\"10.10.10.5/32\"], \"allowed_hostnames\": [\"*.box.htb\"] }. A leading *. authorizes a domain and ALL its children (box.htb, portal.box.htb, a.b.box.htb) while a plain entry stays exact; lookalikes (notbox.htb, box.htb.evil.net) never match. Hostnames are only needed to use a vhost NAME as a target; reaching a vhost by IP plus a Host header needs no entry. blocked_targets can only ADD to the hardcoded floor (loopback, link-local, multicast, reserved)."
 }

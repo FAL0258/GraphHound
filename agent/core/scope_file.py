@@ -75,7 +75,8 @@ class ScopeSpec:
 
     allowed_targets: tuple[str, ...]
     allowed_hostnames: tuple[str, ...]
-    blocked_targets: tuple[str, ...]
+    allowed_hostname_suffixes: tuple[str, ...] = ()
+    blocked_targets: tuple[str, ...] = ()
     engagement: str = ""
     source: str = "defaults"
     path: Optional[Path] = None
@@ -85,13 +86,29 @@ class ScopeSpec:
     def from_file(self) -> bool:
         return self.path is not None
 
+    def matches_hostname(self, name: str) -> bool:
+        """True when ``name`` is an exact entry or a child of a ``*.suffix`` entry."""
+        clean = str(name or "").strip().lower().rstrip(".")
+        if not clean:
+            return False
+        if clean in self.allowed_hostnames:
+            return True
+        return any(
+            clean == suffix or clean.endswith(f".{suffix}")
+            for suffix in self.allowed_hostname_suffixes
+        )
+
     def describe(self) -> str:
         """One-line summary for startup logs and refusal payloads."""
         origin = f"scope.json ({self.path})" if self.path else "defaults"
         label = f" engagement={self.engagement}" if self.engagement else ""
+        hostnames = ",".join(self.allowed_hostnames) or "-"
+        if self.allowed_hostname_suffixes:
+            wildcards = ",".join(f"*.{s}" for s in self.allowed_hostname_suffixes)
+            hostnames = f"{hostnames},{wildcards}" if self.allowed_hostnames else wildcards
         return (
             f"targets={','.join(self.allowed_targets)} "
-            f"hostnames={','.join(self.allowed_hostnames) or '-'} "
+            f"hostnames={hostnames} "
             f"source={origin}{label}"
         )
 
@@ -194,8 +211,8 @@ def load_scope_file(
                 )
 
     hostnames_raw = raw.get("allowed_hostnames", list(defaults.allowed_hostnames))
-    hostnames = _hostname_list(hostnames_raw, path, "allowed_hostnames")
-    _reject_loopback_hostnames(hostnames, blocked_hostnames, path)
+    hostnames, suffixes = _hostname_list(hostnames_raw, path, "allowed_hostnames")
+    _reject_loopback_hostnames(hostnames, suffixes, blocked_hostnames, path)
 
     engagement = raw.get("engagement", "")
     if not isinstance(engagement, str):
@@ -207,6 +224,7 @@ def load_scope_file(
     return ScopeSpec(
         allowed_targets=tuple(str(net) for net in targets),
         allowed_hostnames=hostnames,
+        allowed_hostname_suffixes=suffixes,
         blocked_targets=tuple(
             str(net) for net in blocked_all if not any(_is_subnet_of(net, h) for h in hard_blocked)
         ),
@@ -280,29 +298,51 @@ def _cidr_list(
     return networks
 
 
-def _hostname_list(value: object, path: Path, key: str) -> tuple[str, ...]:
+def _hostname_list(value: object, path: Path, key: str) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """Split ``allowed_hostnames`` into exact names and ``*.suffix`` children rules.
+
+    ``*.example.com`` authorizes ``example.com`` and every child of it
+    (``box.example.com``, ``a.b.example.com``) while a plain entry stays exact.
+    The wildcard may only be the leading label.
+    """
     if not isinstance(value, list):
         raise ScopeFileError(f"Scope file {path}: '{key}' must be a list of hostnames.")
-    hostnames = []
+    exact: list[str] = []
+    suffixes: list[str] = []
     for item in value:
         if not isinstance(item, str) or not item.strip():
             raise ScopeFileError(f"Scope file {path}: '{key}' entries must be strings, got {item!r}.")
         name = item.strip().lower().rstrip(".")
-        if name in {"*", "*.*"} or "*" in name:
+        if not name:
+            raise ScopeFileError(f"Scope file {path}: '{key}' entry {item!r} is empty.")
+        if name.startswith("*."):
+            suffix = name[2:]
+            if not _HOSTNAME_RE.match(suffix):
+                raise ScopeFileError(
+                    f"Scope file {path}: '{key}' entry {item!r} is not a valid domain "
+                    '(use "*.example.com", not "*.com" typos or wildcards mid-name).'
+                )
+            if suffix not in suffixes:
+                suffixes.append(suffix)
+            continue
+        if "*" in name:
             raise ScopeFileError(
-                f"Scope file {path}: '{key}' entry {item!r} is a wildcard. "
-                "List the concrete vhost names you intend to use."
+                f"Scope file {path}: '{key}' entry {item!r} is a wildcard mid-name. "
+                'Only a leading "*.domain" is supported.'
             )
         if not _HOSTNAME_RE.match(name):
             raise ScopeFileError(
                 f"Scope file {path}: '{key}' entry {item!r} is not a valid hostname."
             )
-        hostnames.append(name)
-    return tuple(sorted(set(hostnames)))
+        exact.append(name)
+    return tuple(sorted(set(exact))), tuple(sorted(set(suffixes)))
 
 
 def _reject_loopback_hostnames(
-    hostnames: Sequence[str], blocked_hostnames: Iterable[str], path: Path
+    hostnames: Sequence[str],
+    suffixes: Sequence[str],
+    blocked_hostnames: Iterable[str],
+    path: Path,
 ) -> None:
     blocked = {h.lower() for h in blocked_hostnames}
     for name in hostnames:
@@ -310,4 +350,11 @@ def _reject_loopback_hostnames(
             raise ScopeFileError(
                 f"Scope file {path}: hostname {name!r} always resolves to the agent VM "
                 "(the localhost self-scan trap) and can never be a target."
+            )
+    for suffix in suffixes:
+        # *.localhost would make every <x>.localhost a target, i.e. the agent VM.
+        if suffix in blocked or any(name.endswith(f".{suffix}") for name in blocked):
+            raise ScopeFileError(
+                f"Scope file {path}: wildcard '*.{suffix}' covers loopback hostnames "
+                "and can never be a target."
             )

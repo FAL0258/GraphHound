@@ -135,10 +135,15 @@ python -m agent.core.roe_proxy --mode engagement
 | Key | Meaning |
 |---|---|
 | `allowed_targets` | **required**, non-empty list of IPs/CIDRs — single hosts as `/32` |
-| `allowed_hostnames` | vhost/lab names usable *as targets*; omit to keep the shipped defaults |
+| `allowed_hostnames` | vhost/lab names usable *as targets*; a `*.domain` entry authorizes that domain **and every child of it**, a plain entry stays exact. Omit to keep the shipped defaults |
 | `blocked_targets` | optional extra blocks; can only ADD to the hardcoded floor |
 | `engagement` | free label for logs |
 | `note` / `description` / `_comment` | documentation, ignored |
+
+Hostname matching is suffix-boundary safe: `*.box.htb` accepts `box.htb`, `portal.box.htb`
+and `a.b.box.htb`, but never `notbox.htb` or `box.htb.evil.net`. The wildcard may only be the
+leading label (no `box.*.htb`), and a scope covering a loopback name (`*.localhost`) is
+refused outright.
 
 Behaviour, and why it is strict:
 
@@ -157,9 +162,11 @@ Behaviour, and why it is strict:
   `GRAPHOUND_SCOPE_FILE=none` (or empty) ignores the file entirely for one run.
 
 **Vhosts** are attributes of a host node, not scope entries: reach them as
-`http://<target-ip>/` with a `Host:` header and engagement mode correlates them
-(`gobuster vhost` rows are parsed into vhost nodes). Listing a name in
-`allowed_hostnames` is only needed to use the vhost *name itself* as a target URL.
+`http://<target-ip>/` with a `Host:` header and engagement mode correlates them.
+`gobuster vhost` rows (`Found: <name> Status: …`) are self-describing; `ffuf` needs
+`-of json` **and** the `-H "Host: …FUZZ…"` template on the command line, because ffuf
+keys its JSON `input` map by keyword (`{"FUZZ": "admin"}`), not by header name. Listing a
+name in `allowed_hostnames` is only needed to use the vhost *name itself* as a target URL.
 
 **Port identity.** `ip:port` is not guaranteed to identify a challenge forever — a
 published port may be handed to a later instance. Challenge mode therefore treats each
