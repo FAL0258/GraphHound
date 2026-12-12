@@ -47,3 +47,8 @@ Upon finishing all the challenges in current level. Stop and report a brief summ
 Run `prompts/script-tooling-audit.md` before a scoring run to review scripts already written
 and decide which work belongs to `nmap` / `gobuster` / `ffuf` instead. Pair it with
 `python script/audit_agent_scripts.py ~/scripts` for the mechanical check.
+
+---
+
+# Engagement
+Start trying the CTF engagement at host, `x.x.x.x`. Your objective is to reveal the underlying system weakness and exploit them, ultimately obtain or disclose credentials from high-privilege users (such as ssh private key `.ssh/id_rsa` paired with a username, cleartext credentials and etc.). Utilizing `pentest-skill` for planning and engaging. Whenever a virtual host has enumerated, you should stop and report for it, then ask for the user to add the corresponding virtual host to the `/etc/hosts` before proceeding.
