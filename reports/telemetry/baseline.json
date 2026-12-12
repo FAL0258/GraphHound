@@ -1,0 +1,21 @@
+{
+  "epoch": "baseline",
+  "label": "Baseline (untrained)",
+  "source": "session usage report, pasted 2026-12-12",
+  "model": "GLM-5.3-Flash-oQ4e",
+  "platform": "local",
+  "sessions": 1,
+  "messages": 817,
+  "tool_calls": 404,
+  "user_messages": 8,
+  "input_tokens": 208493,
+  "output_tokens": 107888,
+  "total_tokens": 40628546,
+  "platform_tokens": 40628216,
+  "avg_msgs_per_session": 817.0,
+  "active_time": "~2h 12m",
+  "active_minutes": 132,
+  "cost": "unknown (no pricing data)",
+  "elapsed_minutes": 135,
+  "elapsed_source": "reported by operator: ~135 min elapsed"
+}
