@@ -1,11 +1,27 @@
 # Engagement report — Baseline vs RoE-trained
 
-Agent effort joined with challenge outcome. Inputs are checked in and this file
-is generated, so nothing here is hand-typed:
+Agent effort joined with target outcome. Inputs are checked in and this file is
+generated, so nothing here is hand-typed.
+
+## Scope & provenance
+
+- **Engagement.** An **unknown, real-world-simulated host provided by HTB**, run
+  black-box — not a set of authored lab challenges and not a CTF series. This is
+  **not the HunXiang CTF platform**: no HunXiang instance, lab-range address or
+  CTF flag contributes to any number below.
+- **Effort** (sessions, messages, tool calls, tokens) is agent-side telemetry for
+  that engagement; **outcome** (solved, flags) is target-side, from
+  `challenge_record.csv` for the same target inventory. The two are joined here.
+- **"challenge"** = one engagement target identified by its task code; `解出次数`
+  = flags captured out of the flags that target carries.
+- `Platform` in the appendix tables is the session report's *execution* platform
+  (`local` — where the agent ran), unrelated to any target platform.
+
+## Inputs
 
 - [`reports/telemetry/baseline.json`](telemetry/baseline.json) — session usage
 - [`reports/telemetry/roe.json`](telemetry/roe.json) — session usage
-- [`challenge_record.csv`](../challenge_record.csv) — per-challenge result
+- [`challenge_record.csv`](../challenge_record.csv) — per-target result
 - outcome analysis: [`challenge-record-analysis.md`](challenge-record-analysis.md)
 
 Regenerate with `python script/engagement_report.py`.
@@ -99,21 +115,21 @@ from the usage report.
 1. **Cost is unknown for both runs** ("no pricing data"), so all cost statements
    here are token/action proxies, not money.
 2. **Active time is missing for the RoE run** (not reported), so no wall-clock efficiency ratio can be
-   computed from telemetry. The only wall-clock evidence is the per-challenge
+   computed from telemetry. The only wall-clock evidence is the per-target
    solve durations in the challenge record.
 3. **The two wall-clock measures disagree for baseline.** Telemetry reports
-   ~2h 12m, but the platform's per-challenge solve durations sum to
-   266 min. They measure different things (agent session time vs instance
-   lifetimes, which include queueing/startup and idle windows between turns), and
-   that the gap is ~2× means **neither should be compared against RoE's 312 min of solve time
-   without stating which one is being used**.
+   ~2h 12m, but the harness-reported per-target solve durations sum to
+   266 min. They measure different things — agent session time versus target
+   lifetime, the latter including spawn/teardown and idle gaps between turns — and a
+   ~2× gap means **neither should be compared against RoE's 312 min of solve time without
+   saying which clock is in use**.
 4. **Attempts without a capture have no duration** in the challenge record
    (65 RoE, 92 baseline), so both solve-time
    totals are floors.
 5. **Single run per epoch, single model** (`GLM-5.3-Flash-oQ4e` on `local`), one session each — no variance estimate.
    The 3–4× movements are well outside plausible noise; the percentage-point
    differences in solve rate are not.
-6. Platform-level token totals differ slightly from the model totals
+6. The usage report's platform-scoped token totals differ slightly from the model totals
    (330 and 367 tokens respectively) — rounding/transport
    accounting, not lost usage; total_tokens is used throughout.
 

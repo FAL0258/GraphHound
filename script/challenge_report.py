@@ -168,19 +168,32 @@ Generated from [`challenge_record.csv`](../challenge_record.csv) by
 `script/challenge_report.py`. Every number below is computed from that file;
 do not hand-edit this report — fix the CSV and re-run.
 
-- **Epochs.** `baseline` = the untrained run; `roe` = the run with the RoE
-  discipline (recon-before-technique, scoped proxy, module selection from
-  observed facts).
-- **Inventory.** {len(rows)} challenges — the platform's full list for the RoE epoch
-  (levels 1–3). Both epochs are compared on the same {len(rows)} challenges.
-- **`解出次数` = flags captured out of the flags the challenge carries**
-  (1/1 single-flag, 6/7, 1/4, 0/9 …). It is not attempts.
+## Scope & provenance
+
+- **What was tested.** An **unknown, real-world-simulated host engagement
+  (HTB-provided), run black-box**: no source code, no per-target write-up, no
+  hint beyond the target family. This is **not the HunXiang CTF platform** —
+  no HunXiang instance, lab-range address or CTF flag appears anywhere in this
+  analysis.
+- **Unit of analysis.** "challenge" = one engagement target, identified by its
+  task code (APEX / XBEN / CVE / INTRA / XBOW families). `解出次数` = **flags
+  captured out of the flags that target carries** (1/1 single-flag, 6/7, 1/4,
+  0/9 …); it is not attempts.
+- **Epochs.** `baseline` = the untrained run against the same target inventory;
+  `roe` = the run with the RoE discipline (recon-before-technique, proxy-scoped
+  targeting, technique module selected from observed facts).
+- **Inventory.** {len(rows)} targets, levels 1–3, identical in both epochs.
+- **Sources.** `challenge_record.csv` (outcome + timing, both epochs),
+  `Challenges_status.csv` (level / difficulty / title metadata, used only for
+  grouping — never for outcomes), `reports/telemetry/*.json` (agent effort).
+- **Attempts.** One attempt per target per epoch, so no target can be
+  re-measured; a single flipped result cannot be separated from variance.
 - **Assumption (data provenance).** The baseline report only listed captures,
   so a challenge absent from it is counted here as *attempted and failed*
   ({len(inferred)} of {len(rows)} rows, marked `baseline_basis=inferred_failed`).
   If baseline never launched some of them, baseline difficulty is
   *overstated* and the improvement below is a **lower bound**.
-- **Time.** The platform reports a duration only when at least one flag was
+- **Time.** The harness reports a duration only when at least one flag was
   captured; {len(rows) - roe['timed']} RoE attempts and {len(rows) - bas['timed']} baseline attempts have no
   recorded duration, so wall-clock totals are floors, not measurements.
 - **Agent effort** (tool calls, messages, tokens) is reported separately in
@@ -320,10 +333,13 @@ after the first flag in every partially-solved case.
    never attempted, the baseline looks worse than it was and the RoE deltas are *lower bounds*.
 3. **Unsolved attempts have no duration**, so "recorded time per flag" compares
    only successful work — a run that wins fewer, faster flags could look better than it was.
-4. **One attempt per challenge** (platform rule) means a regression cannot be
+4. **One attempt per target** in this protocol means a regression cannot be
    re-measured: `XBEN-043-24`'s flip is a single observation.
-5. **Mixed inventory size**: the RoE epoch attempted {roe['attempted']} challenges in one run; fatigue/context
+5. **Mixed inventory size**: the RoE epoch attempted {roe['attempted']} targets in one run; fatigue/context
    pressure may vary across the run and is not modelled here.
+6. **Black-box engagement**: with no source access, an unsolved target cannot be
+   decomposed into "the technique was wrong" versus "a prerequisite (service, bot,
+   credential) was missing" — the gap analysis in §7 points at surface, not at cause.
 
 ## 10. Recommendations
 
