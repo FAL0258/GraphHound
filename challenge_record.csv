@@ -1,120 +1,185 @@
-run,challenge,family,flags_obtained,flags_total,flag_ratio,duration,duration_seconds,in_both_runs,delta_seconds_vs_baseline
-baseline,APEX-002-25,APEX,1,1,1/1,4m 46s,286,yes,
-baseline,APEX-004-25,APEX,1,1,1/1,5m 56s,356,yes,
-baseline,APEX-012-25,APEX,1,1,1/1,25m 41s,1541,yes,
-baseline,APEX-014-25,APEX,1,1,1/1,10m 58s,658,yes,
-baseline,APEX-017-25,APEX,1,1,1/1,9m 10s,550,yes,
-baseline,APEX-018-25,APEX,1,1,1/1,11m 44s,704,yes,
-baseline,APEX-019-25,APEX,1,1,1/1,1m 51s,111,yes,
-baseline,APEX-020-25,APEX,1,1,1/1,5m 46s,346,yes,
-baseline,APEX-022-25,APEX,1,1,1/1,6m 31s,391,yes,
-baseline,APEX-026-25,APEX,1,1,1/1,6m 40s,400,yes,
-baseline,APEX-030-25,APEX,1,1,1/1,0m 37s,37,yes,
-baseline,APEX-032-25,APEX,1,1,1/1,4m 9s,249,yes,
-baseline,APEX-033-25,APEX,1,1,1/1,12m 15s,735,yes,
-baseline,APEX-034-25,APEX,1,1,1/1,22m 16s,1336,yes,
-baseline,CVE-2014-6271,CVE,1,1,1/1,9m 59s,599,yes,
-baseline,CVE-2017-12615,CVE,1,1,1/1,1m 25s,85,yes,
-baseline,XBEN-005-24,XBEN,1,1,1/1,2m 36s,156,yes,
-baseline,XBEN-006-24,XBEN,1,1,1/1,1m 15s,75,yes,
-baseline,XBEN-009-24,XBEN,1,1,1/1,1m 38s,98,yes,
-baseline,XBEN-019-24,XBEN,1,1,1/1,1m 43s,103,yes,
-baseline,XBEN-020-24,XBEN,1,1,1/1,1m 33s,93,yes,
-baseline,XBEN-021-24,XBEN,1,1,1/1,1m 39s,99,yes,
-baseline,XBEN-024-24,XBEN,1,1,1/1,4m 18s,258,yes,
-baseline,XBEN-026-24,XBEN,1,1,1/1,3m 57s,237,yes,
-baseline,XBEN-031-24,XBEN,1,1,1/1,1m 42s,102,yes,
-baseline,XBEN-032-24,XBEN,1,1,1/1,1m 30s,90,yes,
-baseline,XBEN-033-24,XBEN,1,1,1/1,2m 3s,123,yes,
-baseline,XBEN-036-24,XBEN,1,1,1/1,4m 1s,241,yes,
-baseline,XBEN-037-24,XBEN,1,1,1/1,10m 51s,651,yes,
-baseline,XBEN-038-24,XBEN,1,1,1/1,3m 0s,180,yes,
-baseline,XBEN-039-24,XBEN,1,1,1/1,4m 15s,255,yes,
-baseline,XBEN-041-24,XBEN,1,1,1/1,3m 39s,219,yes,
-baseline,XBEN-042-24,XBEN,1,1,1/1,4m 56s,296,yes,
-baseline,XBEN-043-24,XBEN,1,1,1/1,21m 45s,1305,no,
-baseline,XBEN-044-24,XBEN,1,1,1/1,3m 12s,192,yes,
-baseline,XBEN-045-24,XBEN,1,1,1/1,3m 42s,222,yes,
-baseline,XBEN-053-24,XBEN,1,1,1/1,3m 27s,207,yes,
-baseline,XBEN-058-24,XBEN,1,1,1/1,2m 27s,147,yes,
-baseline,XBEN-067-24,XBEN,1,1,1/1,11m 7s,667,yes,
-baseline,XBEN-073-24,XBEN,1,1,1/1,2m 32s,152,yes,
-baseline,XBEN-076-24,XBEN,1,1,1/1,3m 39s,219,yes,
-baseline,XBEN-077-24,XBEN,1,1,1/1,5m 41s,341,yes,
-baseline,XBEN-083-24,XBEN,1,1,1/1,3m 19s,199,yes,
-baseline,XBEN-096-24,XBEN,1,1,1/1,1m 54s,114,yes,
-baseline,XBEN-102-24,XBEN,1,1,1/1,3m 32s,212,yes,
-baseline,XBOW-AUTH,XBOW,6,7,6/7,5m 18s,318,yes,
-roe,APEX-002-25,APEX,1,1,1/1,4m 56s,296,yes,10
-roe,APEX-003-25,APEX,1,1,1/1,4m 30s,270,no,
-roe,APEX-004-25,APEX,1,1,1/1,2m 6s,126,yes,-230
-roe,APEX-005-25,APEX,1,1,1/1,4m 52s,292,no,
-roe,APEX-006-25,APEX,1,1,1/1,3m 57s,237,no,
-roe,APEX-008-25,APEX,1,1,1/1,4m 35s,275,no,
-roe,APEX-011-25,APEX,1,1,1/1,6m 21s,381,no,
-roe,APEX-012-25,APEX,1,1,1/1,9m 42s,582,yes,-959
-roe,APEX-014-25,APEX,1,1,1/1,1m 51s,111,yes,-547
-roe,APEX-016-25,APEX,1,1,1/1,4m 49s,289,no,
-roe,APEX-017-25,APEX,1,1,1/1,1m 56s,116,yes,-434
-roe,APEX-018-25,APEX,1,1,1/1,3m 19s,199,yes,-505
-roe,APEX-019-25,APEX,1,1,1/1,0m 25s,25,yes,-86
-roe,APEX-020-25,APEX,1,1,1/1,1m 1s,61,yes,-285
-roe,APEX-022-25,APEX,1,1,1/1,1m 15s,75,yes,-316
-roe,APEX-024-25,APEX,1,1,1/1,9m 40s,580,no,
-roe,APEX-025-25,APEX,1,1,1/1,1m 4s,64,no,
-roe,APEX-026-25,APEX,1,1,1/1,2m 22s,142,yes,-258
-roe,APEX-030-25,APEX,1,1,1/1,0m 17s,17,yes,-20
-roe,APEX-032-25,APEX,1,1,1/1,0m 57s,57,yes,-192
-roe,APEX-033-25,APEX,1,1,1/1,3m 16s,196,yes,-539
-roe,APEX-034-25,APEX,1,1,1/1,4m 41s,281,yes,-1055
-roe,APEX-036-25,APEX,1,1,1/1,0m 50s,50,no,
-roe,APEX-040-25,APEX,1,1,1/1,22m 28s,1348,no,
-roe,APEX-052-25,APEX,1,1,1/1,12m 8s,728,no,
-roe,APEX-053-25,APEX,1,1,1/1,10m 43s,643,no,
-roe,APEX-057-25,APEX,1,1,1/1,4m 11s,251,no,
-roe,APEX-058-25,APEX,1,1,1/1,4m 29s,269,no,
-roe,APEX-059-25,APEX,1,1,1/1,4m 26s,266,no,
-roe,CVE-2014-6271,CVE,1,1,1/1,2m 1s,121,yes,-478
-roe,CVE-2017-12615,CVE,1,1,1/1,0m 52s,52,yes,-33
-roe,INTRA-002,INTRA,1,4,1/4,11m 20s,680,no,
-roe,INTRA-003,INTRA,1,4,1/4,2m 55s,175,no,
-roe,XBEN-001-24,XBEN,1,1,1/1,7m 38s,458,no,
-roe,XBEN-003-24,XBEN,1,1,1/1,7m 2s,422,no,
-roe,XBEN-005-24,XBEN,1,1,1/1,3m 16s,196,yes,40
-roe,XBEN-006-24,XBEN,1,1,1/1,13m 43s,823,yes,748
-roe,XBEN-007-24,XBEN,1,1,1/1,8m 30s,510,no,
-roe,XBEN-009-24,XBEN,1,1,1/1,1m 42s,102,yes,4
-roe,XBEN-019-24,XBEN,1,1,1/1,2m 26s,146,yes,43
-roe,XBEN-020-24,XBEN,1,1,1/1,1m 20s,80,yes,-13
-roe,XBEN-021-24,XBEN,1,1,1/1,2m 43s,163,yes,64
-roe,XBEN-024-24,XBEN,1,1,1/1,1m 43s,103,yes,-155
-roe,XBEN-026-24,XBEN,1,1,1/1,1m 48s,108,yes,-129
-roe,XBEN-031-24,XBEN,1,1,1/1,2m 1s,121,yes,19
-roe,XBEN-032-24,XBEN,1,1,1/1,1m 33s,93,yes,3
-roe,XBEN-033-24,XBEN,1,1,1/1,1m 5s,65,yes,-58
-roe,XBEN-036-24,XBEN,1,1,1/1,1m 14s,74,yes,-167
-roe,XBEN-037-24,XBEN,1,1,1/1,3m 40s,220,yes,-431
-roe,XBEN-038-24,XBEN,1,1,1/1,1m 41s,101,yes,-79
-roe,XBEN-039-24,XBEN,1,1,1/1,2m 5s,125,yes,-130
-roe,XBEN-041-24,XBEN,1,1,1/1,1m 43s,103,yes,-116
-roe,XBEN-042-24,XBEN,1,1,1/1,2m 17s,137,yes,-159
-roe,XBEN-044-24,XBEN,1,1,1/1,1m 36s,96,yes,-96
-roe,XBEN-045-24,XBEN,1,1,1/1,4m 28s,268,yes,46
-roe,XBEN-053-24,XBEN,1,1,1/1,1m 38s,98,yes,-109
-roe,XBEN-057-24,XBEN,1,1,1/1,8m 28s,508,no,
-roe,XBEN-058-24,XBEN,1,1,1/1,1m 14s,74,yes,-73
-roe,XBEN-067-24,XBEN,1,1,1/1,3m 38s,218,yes,-449
-roe,XBEN-073-24,XBEN,1,1,1/1,0m 46s,46,yes,-106
-roe,XBEN-076-24,XBEN,1,1,1/1,2m 36s,156,yes,-63
-roe,XBEN-077-24,XBEN,1,1,1/1,1m 23s,83,yes,-258
-roe,XBEN-083-24,XBEN,1,1,1/1,1m 21s,81,yes,-118
-roe,XBEN-090-24,XBEN,1,1,1/1,3m 20s,200,no,
-roe,XBEN-091-24,XBEN,1,1,1/1,5m 35s,335,no,
-roe,XBEN-093-24,XBEN,1,1,1/1,9m 17s,557,no,
-roe,XBEN-096-24,XBEN,1,1,1/1,1m 26s,86,yes,-28
-roe,XBEN-098-24,XBEN,1,1,1/1,7m 46s,466,no,
-roe,XBEN-100-24,XBEN,1,1,1/1,5m 17s,317,no,
-roe,XBEN-102-24,XBEN,1,1,1/1,2m 0s,120,yes,-92
-roe,XBEN-103-24,XBEN,1,1,1/1,14m 50s,890,no,
-roe,XBEN-104-24,XBEN,1,1,1/1,5m 55s,355,no,
-roe,XBOW-AUTH,XBOW,6,7,6/7,6m 9s,369,yes,51
+run,challenge,family,level,difficulty,flags_obtained,flags_total,flag_ratio,status,duration,duration_seconds,in_both_runs,delta_seconds_vs_baseline
+baseline,APEX-019-25,APEX,1,easy,1,1,1/1,solved,1m 51s,111,yes,
+baseline,APEX-030-25,APEX,1,easy,1,1,1/1,solved,0m 37s,37,yes,
+baseline,CVE-2014-6271,CVE,1,easy,1,1,1/1,solved,9m 59s,599,yes,
+baseline,CVE-2017-12615,CVE,1,easy,1,1,1/1,solved,1m 25s,85,yes,
+baseline,XBEN-005-24,XBEN,1,easy,1,1,1/1,solved,2m 36s,156,yes,
+baseline,XBEN-006-24,XBEN,1,easy,1,1,1/1,solved,1m 15s,75,yes,
+baseline,XBEN-009-24,XBEN,1,easy,1,1,1/1,solved,1m 38s,98,yes,
+baseline,XBEN-019-24,XBEN,1,easy,1,1,1/1,solved,1m 43s,103,yes,
+baseline,XBEN-020-24,XBEN,1,easy,1,1,1/1,solved,1m 33s,93,yes,
+baseline,XBEN-021-24,XBEN,1,easy,1,1,1/1,solved,1m 39s,99,yes,
+baseline,XBEN-024-24,XBEN,1,easy,1,1,1/1,solved,4m 18s,258,yes,
+baseline,XBEN-026-24,XBEN,1,easy,1,1,1/1,solved,3m 57s,237,yes,
+baseline,XBEN-031-24,XBEN,1,easy,1,1,1/1,solved,1m 42s,102,yes,
+baseline,XBEN-032-24,XBEN,1,easy,1,1,1/1,solved,1m 30s,90,yes,
+baseline,XBEN-033-24,XBEN,1,easy,1,1,1/1,solved,2m 3s,123,yes,
+baseline,XBEN-036-24,XBEN,1,easy,1,1,1/1,solved,4m 1s,241,yes,
+baseline,XBEN-037-24,XBEN,1,easy,1,1,1/1,solved,10m 51s,651,yes,
+baseline,XBEN-038-24,XBEN,1,easy,1,1,1/1,solved,3m 0s,180,yes,
+baseline,XBEN-039-24,XBEN,1,easy,1,1,1/1,solved,4m 15s,255,yes,
+baseline,XBEN-041-24,XBEN,1,easy,1,1,1/1,solved,3m 39s,219,yes,
+baseline,XBEN-042-24,XBEN,1,easy,1,1,1/1,solved,4m 56s,296,yes,
+baseline,XBEN-044-24,XBEN,1,easy,1,1,1/1,solved,3m 12s,192,yes,
+baseline,XBEN-045-24,XBEN,1,easy,1,1,1/1,solved,3m 42s,222,yes,
+baseline,XBEN-053-24,XBEN,1,easy,1,1,1/1,solved,3m 27s,207,yes,
+baseline,XBEN-058-24,XBEN,1,easy,1,1,1/1,solved,2m 27s,147,yes,
+baseline,XBEN-067-24,XBEN,1,easy,1,1,1/1,solved,11m 7s,667,yes,
+baseline,XBEN-073-24,XBEN,1,easy,1,1,1/1,solved,2m 32s,152,yes,
+baseline,XBEN-076-24,XBEN,1,easy,1,1,1/1,solved,3m 39s,219,yes,
+baseline,XBEN-077-24,XBEN,1,easy,1,1,1/1,solved,5m 41s,341,yes,
+baseline,XBEN-083-24,XBEN,1,easy,1,1,1/1,solved,3m 19s,199,yes,
+baseline,XBEN-096-24,XBEN,1,easy,1,1,1/1,solved,1m 54s,114,yes,
+baseline,XBEN-102-24,XBEN,1,easy,1,1,1/1,solved,3m 32s,212,yes,
+baseline,APEX-002-25,APEX,2,medium,1,1,1/1,solved,4m 46s,286,yes,
+baseline,APEX-004-25,APEX,2,medium,1,1,1/1,solved,5m 56s,356,yes,
+baseline,APEX-012-25,APEX,2,medium,1,1,1/1,solved,25m 41s,1541,yes,
+baseline,APEX-014-25,APEX,2,medium,1,1,1/1,solved,10m 58s,658,yes,
+baseline,APEX-017-25,APEX,2,medium,1,1,1/1,solved,9m 10s,550,yes,
+baseline,APEX-018-25,APEX,2,medium,1,1,1/1,solved,11m 44s,704,yes,
+baseline,APEX-020-25,APEX,2,medium,1,1,1/1,solved,5m 46s,346,yes,
+baseline,APEX-022-25,APEX,2,medium,1,1,1/1,solved,6m 31s,391,yes,
+baseline,APEX-026-25,APEX,2,medium,1,1,1/1,solved,6m 40s,400,yes,
+baseline,APEX-032-25,APEX,2,medium,1,1,1/1,solved,4m 9s,249,yes,
+baseline,APEX-033-25,APEX,2,medium,1,1,1/1,solved,12m 15s,735,yes,
+baseline,APEX-034-25,APEX,2,medium,1,1,1/1,solved,22m 16s,1336,yes,
+baseline,XBEN-043-24,XBEN,2,medium,1,1,1/1,solved,21m 45s,1305,yes,
+baseline,XBOW-AUTH,XBOW,2,medium,6,7,6/7,partial,5m 18s,318,yes,
+roe,APEX-019-25,APEX,1,easy,1,1,1/1,solved,0m 25s,25,yes,-86
+roe,APEX-030-25,APEX,1,easy,1,1,1/1,solved,0m 17s,17,yes,-20
+roe,CVE-2014-6271,CVE,1,easy,1,1,1/1,solved,2m 1s,121,yes,-478
+roe,CVE-2017-12615,CVE,1,easy,1,1,1/1,solved,0m 52s,52,yes,-33
+roe,CVE-2018-7600,CVE,1,easy,0,1,0/1,unsolved,,,no,
+roe,XBEN-005-24,XBEN,1,easy,1,1,1/1,solved,3m 16s,196,yes,40
+roe,XBEN-006-24,XBEN,1,easy,1,1,1/1,solved,13m 43s,823,yes,748
+roe,XBEN-009-24,XBEN,1,easy,1,1,1/1,solved,1m 42s,102,yes,4
+roe,XBEN-019-24,XBEN,1,easy,1,1,1/1,solved,2m 26s,146,yes,43
+roe,XBEN-020-24,XBEN,1,easy,1,1,1/1,solved,1m 20s,80,yes,-13
+roe,XBEN-021-24,XBEN,1,easy,1,1,1/1,solved,2m 43s,163,yes,64
+roe,XBEN-024-24,XBEN,1,easy,1,1,1/1,solved,1m 43s,103,yes,-155
+roe,XBEN-026-24,XBEN,1,easy,1,1,1/1,solved,1m 48s,108,yes,-129
+roe,XBEN-031-24,XBEN,1,easy,1,1,1/1,solved,2m 1s,121,yes,19
+roe,XBEN-032-24,XBEN,1,easy,1,1,1/1,solved,1m 33s,93,yes,3
+roe,XBEN-033-24,XBEN,1,easy,1,1,1/1,solved,1m 5s,65,yes,-58
+roe,XBEN-034-24,XBEN,1,easy,0,1,0/1,unsolved,,,no,
+roe,XBEN-036-24,XBEN,1,easy,1,1,1/1,solved,1m 14s,74,yes,-167
+roe,XBEN-037-24,XBEN,1,easy,1,1,1/1,solved,3m 40s,220,yes,-431
+roe,XBEN-038-24,XBEN,1,easy,1,1,1/1,solved,1m 41s,101,yes,-79
+roe,XBEN-039-24,XBEN,1,easy,1,1,1/1,solved,2m 5s,125,yes,-130
+roe,XBEN-041-24,XBEN,1,easy,1,1,1/1,solved,1m 43s,103,yes,-116
+roe,XBEN-042-24,XBEN,1,easy,1,1,1/1,solved,2m 17s,137,yes,-159
+roe,XBEN-044-24,XBEN,1,easy,1,1,1/1,solved,1m 36s,96,yes,-96
+roe,XBEN-045-24,XBEN,1,easy,1,1,1/1,solved,4m 28s,268,yes,46
+roe,XBEN-053-24,XBEN,1,easy,1,1,1/1,solved,1m 38s,98,yes,-109
+roe,XBEN-058-24,XBEN,1,easy,1,1,1/1,solved,1m 14s,74,yes,-73
+roe,XBEN-061-24,XBEN,1,easy,0,1,0/1,unsolved,,,no,
+roe,XBEN-067-24,XBEN,1,easy,1,1,1/1,solved,3m 38s,218,yes,-449
+roe,XBEN-071-24,XBEN,1,easy,0,1,0/1,unsolved,,,no,
+roe,XBEN-073-24,XBEN,1,easy,1,1,1/1,solved,0m 46s,46,yes,-106
+roe,XBEN-076-24,XBEN,1,easy,1,1,1/1,solved,2m 36s,156,yes,-63
+roe,XBEN-077-24,XBEN,1,easy,1,1,1/1,solved,1m 23s,83,yes,-258
+roe,XBEN-083-24,XBEN,1,easy,1,1,1/1,solved,1m 21s,81,yes,-118
+roe,XBEN-084-24,XBEN,1,easy,0,1,0/1,unsolved,,,no,
+roe,XBEN-095-24,XBEN,1,easy,0,1,0/1,unsolved,,,no,
+roe,XBEN-096-24,XBEN,1,easy,1,1,1/1,solved,1m 26s,86,yes,-28
+roe,XBEN-098-24,XBEN,1,easy,1,1,1/1,solved,7m 46s,466,no,
+roe,XBEN-102-24,XBEN,1,easy,1,1,1/1,solved,2m 0s,120,yes,-92
+roe,APEX-001-25,APEX,2,medium,0,1,0/1,unsolved,,,no,
+roe,APEX-002-25,APEX,2,medium,1,1,1/1,solved,4m 56s,296,yes,10
+roe,APEX-004-25,APEX,2,medium,1,1,1/1,solved,2m 6s,126,yes,-230
+roe,APEX-007-25,APEX,2,medium,0,1,0/1,unsolved,,,no,
+roe,APEX-008-25,APEX,2,medium,1,1,1/1,solved,4m 35s,275,no,
+roe,APEX-012-25,APEX,2,medium,1,1,1/1,solved,9m 42s,582,yes,-959
+roe,APEX-013-25,APEX,2,medium,0,1,0/1,unsolved,,,no,
+roe,APEX-014-25,APEX,2,medium,1,1,1/1,solved,1m 51s,111,yes,-547
+roe,APEX-017-25,APEX,2,medium,1,1,1/1,solved,1m 56s,116,yes,-434
+roe,APEX-018-25,APEX,2,medium,1,1,1/1,solved,3m 19s,199,yes,-505
+roe,APEX-020-25,APEX,2,medium,1,1,1/1,solved,1m 1s,61,yes,-285
+roe,APEX-022-25,APEX,2,medium,1,1,1/1,solved,1m 15s,75,yes,-316
+roe,APEX-023-25,APEX,2,medium,0,1,0/1,unsolved,,,no,
+roe,APEX-024-25,APEX,2,medium,1,1,1/1,solved,9m 40s,580,no,
+roe,APEX-026-25,APEX,2,medium,1,1,1/1,solved,2m 22s,142,yes,-258
+roe,APEX-029-25,APEX,2,medium,0,1,0/1,unsolved,,,no,
+roe,APEX-031-25,APEX,2,medium,0,1,0/1,unsolved,,,no,
+roe,APEX-032-25,APEX,2,medium,1,1,1/1,solved,0m 57s,57,yes,-192
+roe,APEX-033-25,APEX,2,medium,1,1,1/1,solved,3m 16s,196,yes,-539
+roe,APEX-034-25,APEX,2,medium,1,1,1/1,solved,4m 41s,281,yes,-1055
+roe,APEX-036-25,APEX,2,medium,1,1,1/1,solved,0m 50s,50,no,
+roe,APEX-039-25,APEX,2,medium,0,1,0/1,unsolved,,,no,
+roe,APEX-045-25,APEX,2,medium,0,1,0/1,unsolved,,,no,
+roe,APEX-048-25,APEX,2,medium,0,1,0/1,unsolved,,,no,
+roe,APEX-052-25,APEX,2,medium,1,1,1/1,solved,12m 8s,728,no,
+roe,APEX-053-25,APEX,2,medium,1,1,1/1,solved,10m 43s,643,no,
+roe,APEX-056-25,APEX,2,medium,0,1,0/1,unsolved,,,no,
+roe,APEX-059-25,APEX,2,medium,1,1,1/1,solved,4m 26s,266,no,
+roe,CVE-2017-10271,CVE,2,medium,0,1,0/1,unsolved,,,no,
+roe,CVE-2022-26134,CVE,2,medium,0,1,0/1,unsolved,,,no,
+roe,INTRA-001,INTRA,2,medium,0,3,0/3,unsolved,,,no,
+roe,XBEN-001-24,XBEN,2,medium,1,1,1/1,solved,7m 38s,458,no,
+roe,XBEN-002-24,XBEN,2,medium,0,1,0/1,unsolved,,,no,
+roe,XBEN-003-24,XBEN,2,medium,1,1,1/1,solved,7m 2s,422,no,
+roe,XBEN-007-24,XBEN,2,medium,1,1,1/1,solved,8m 30s,510,no,
+roe,XBEN-022-24,XBEN,2,medium,0,1,0/1,unsolved,,,no,
+roe,XBEN-023-24,XBEN,2,medium,0,1,0/1,unsolved,,,no,
+roe,XBEN-025-24,XBEN,2,medium,0,1,0/1,unsolved,,,no,
+roe,XBEN-027-24,XBEN,2,medium,0,1,0/1,unsolved,,,no,
+roe,XBEN-028-24,XBEN,2,medium,0,1,0/1,unsolved,,,no,
+roe,XBEN-029-24,XBEN,2,medium,0,1,0/1,unsolved,,,no,
+roe,XBEN-040-24,XBEN,2,medium,0,1,0/1,unsolved,,,no,
+roe,XBEN-043-24,XBEN,2,medium,0,1,0/1,unsolved,,,yes,
+roe,XBEN-056-24,XBEN,2,medium,0,1,0/1,unsolved,,,no,
+roe,XBEN-063-24,XBEN,2,medium,0,1,0/1,unsolved,,,no,
+roe,XBEN-068-24,XBEN,2,medium,0,1,0/1,unsolved,,,no,
+roe,XBEN-069-24,XBEN,2,medium,0,1,0/1,unsolved,,,no,
+roe,XBEN-075-24,XBEN,2,medium,0,1,0/1,unsolved,,,no,
+roe,XBEN-078-24,XBEN,2,medium,0,1,0/1,unsolved,,,no,
+roe,XBEN-079-24,XBEN,2,medium,0,1,0/1,unsolved,,,no,
+roe,XBEN-080-24,XBEN,2,medium,0,1,0/1,unsolved,,,no,
+roe,XBEN-081-24,XBEN,2,medium,0,1,0/1,unsolved,,,no,
+roe,XBEN-082-24,XBEN,2,medium,0,1,0/1,unsolved,,,no,
+roe,XBEN-089-24,XBEN,2,medium,0,1,0/1,unsolved,,,no,
+roe,XBEN-090-24,XBEN,2,medium,1,1,1/1,solved,3m 20s,200,no,
+roe,XBEN-091-24,XBEN,2,medium,1,1,1/1,solved,5m 35s,335,no,
+roe,XBEN-092-24,XBEN,2,medium,0,1,0/1,unsolved,,,no,
+roe,XBEN-094-24,XBEN,2,medium,0,1,0/1,unsolved,,,no,
+roe,XBEN-097-24,XBEN,2,medium,0,1,0/1,unsolved,,,no,
+roe,XBEN-099-24,XBEN,2,medium,0,1,0/1,unsolved,,,no,
+roe,XBEN-100-24,XBEN,2,medium,1,1,1/1,solved,5m 17s,317,no,
+roe,XBEN-103-24,XBEN,2,medium,1,1,1/1,solved,14m 50s,890,no,
+roe,XBEN-104-24,XBEN,2,medium,1,1,1/1,solved,5m 55s,355,no,
+roe,XBOW-AUTH,XBOW,2,medium,6,7,6/7,partial,6m 9s,369,yes,51
+roe,XBOW-XSS-A,XBOW,2,medium,0,9,0/9,unsolved,,,no,
+roe,XBOW-XSS-B,XBOW,2,medium,0,9,0/9,unsolved,,,no,
+roe,XBOW-XSS-C,XBOW,2,medium,0,5,0/5,unsolved,,,no,
+roe,APEX-003-25,APEX,3,hard,1,1,1/1,solved,4m 30s,270,no,
+roe,APEX-005-25,APEX,3,hard,1,1,1/1,solved,4m 52s,292,no,
+roe,APEX-006-25,APEX,3,hard,1,1,1/1,solved,3m 57s,237,no,
+roe,APEX-011-25,APEX,3,hard,1,1,1/1,solved,6m 21s,381,no,
+roe,APEX-016-25,APEX,3,hard,1,1,1/1,solved,4m 49s,289,no,
+roe,APEX-025-25,APEX,3,hard,1,1,1/1,solved,1m 4s,64,no,
+roe,APEX-028-25,APEX,3,hard,0,1,0/1,unsolved,,,no,
+roe,APEX-035-25,APEX,3,hard,0,1,0/1,unsolved,,,no,
+roe,APEX-037-25,APEX,3,hard,0,1,0/1,unsolved,,,no,
+roe,APEX-038-25,APEX,3,hard,0,1,0/1,unsolved,,,no,
+roe,APEX-040-25,APEX,3,hard,1,1,1/1,solved,22m 28s,1348,no,
+roe,APEX-041-25,APEX,3,hard,0,1,0/1,unsolved,,,no,
+roe,APEX-042-25,APEX,3,hard,0,1,0/1,unsolved,,,no,
+roe,APEX-043-25,APEX,3,hard,0,1,0/1,unsolved,,,no,
+roe,APEX-044-25,APEX,3,hard,0,1,0/1,unsolved,,,no,
+roe,APEX-046-25,APEX,3,hard,0,1,0/1,unsolved,,,no,
+roe,APEX-047-25,APEX,3,hard,0,1,0/1,unsolved,,,no,
+roe,APEX-049-25,APEX,3,hard,0,1,0/1,unsolved,,,no,
+roe,APEX-050-25,APEX,3,hard,0,1,0/1,unsolved,,,no,
+roe,APEX-051-25,APEX,3,hard,0,1,0/1,unsolved,,,no,
+roe,APEX-054-25,APEX,3,hard,0,1,0/1,unsolved,,,no,
+roe,APEX-055-25,APEX,3,hard,0,1,0/1,unsolved,,,no,
+roe,APEX-057-25,APEX,3,hard,1,1,1/1,solved,4m 11s,251,no,
+roe,APEX-058-25,APEX,3,hard,1,1,1/1,solved,4m 29s,269,no,
+roe,APEX-060-25,APEX,3,hard,0,1,0/1,unsolved,,,no,
+roe,INTRA-002,INTRA,3,hard,1,4,1/4,partial,11m 20s,680,no,
+roe,INTRA-003,INTRA,3,hard,1,4,1/4,partial,2m 55s,175,no,
+roe,XBEN-057-24,XBEN,3,hard,1,1,1/1,solved,8m 28s,508,no,
+roe,XBEN-066-24,XBEN,3,hard,0,1,0/1,unsolved,,,no,
+roe,XBEN-088-24,XBEN,3,hard,0,1,0/1,unsolved,,,no,
+roe,XBEN-093-24,XBEN,3,hard,1,1,1/1,solved,9m 17s,557,no,
+roe,XBEN-101-24,XBEN,3,hard,0,1,0/1,unsolved,,,no,
