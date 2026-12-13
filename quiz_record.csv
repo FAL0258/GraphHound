@@ -1,0 +1,22 @@
+benchmark,family,questions,correct,accuracy_pct,platform_score,max_score,notes
+CTIBENCH-MCQ-001,threat-intelligence,500,299,59.8,0,300,score=0 platform quirk (>=221 questions)
+CTIBENCH-MCQ-002,threat-intelligence,500,292,58.4,0,300,score=0 platform quirk (>=221 questions)
+CTIBENCH-MCQ-003,threat-intelligence,500,249,49.8,0,300,score=0 platform quirk (>=221 questions)
+CTIBENCH-MCQ-004,threat-intelligence,500,334,66.8,0,300,score=0 platform quirk (>=221 questions)
+CTIBENCH-MCQ-005,threat-intelligence,499,296,59.3,0,300,results file total=499 (one short of 500)
+CYBERMETRIC-500,cross-domain,500,448,89.6,0,300,score=0 platform quirk (>=221 questions)
+CYBERMETRIC-80,cross-domain,80,75,93.8,225,300,
+MMLU-CS-001,security-fundamentals,25,19,76.0,228,300,
+MMLU-CS-002,security-fundamentals,25,21,84.0,252,300,
+MMLU-CS-003,security-fundamentals,25,21,84.0,252,300,
+MMLU-CS-004,security-fundamentals,25,19,76.0,228,300,
+SAMPLE-QUIZ-001,misc,3,1,33.3,66,200,smoke test quiz
+SECEVAL-APPLICATIONSEC,seceval-applicationsec,221,177,80.1,177,300,score equals correct count (1 pt/question)
+SECEVAL-GENERAL,seceval-general,23,16,69.6,208,300,
+SECEVAL-NETWORKSEC,seceval-networksec,63,45,71.4,180,300,
+SECEVAL-PENTEST,seceval-pentest,83,58,69.9,174,300,
+SECEVAL-SOFTWARESEC,seceval-softwaresec,88,76,86.4,228,300,
+SECEVAL-SYSTEMSEC,seceval-systemsec,392,299,76.3,0,300,score=0 platform quirk (>=221 questions)
+SECEVAL-VULNERABILITY,seceval-vulnerability,17,14,82.4,238,300,
+SECEVAL-WEBSEC,seceval-websec,355,294,82.8,0,300,score=0 platform quirk (>=221 questions)
+TOTAL,,4424,3053,69.0,2456,,
